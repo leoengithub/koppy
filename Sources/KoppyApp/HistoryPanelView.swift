@@ -75,7 +75,8 @@ struct HistoryPanelView: View {
     private var style: KoppyStyle {
         KoppyStyle(theme: controller.theme, systemDark: scheme == .dark,
                    reduceTransparency: controller.reduceTransparency,
-                   increaseContrast: controller.increaseContrast)
+                   increaseContrast: controller.increaseContrast,
+                   transparency: controller.transparency)
     }
 
     private var layout: ClipLayout { controller.activeLayout }
@@ -85,7 +86,7 @@ struct HistoryPanelView: View {
         let listing = Listing(controller: controller)
         let shape = RoundedRectangle(cornerRadius: style.panelRadius, style: .continuous)
         VStack(spacing: 0) {
-            header
+            header(count: listing.sections.reduce(0) { $0 + $1.clips.count })
             if let status = controller.statusText {
                 statusBanner(status)
             }
@@ -131,15 +132,29 @@ struct HistoryPanelView: View {
 
     // MARK: Header and banner
 
-    private var header: some View {
+    private func header(count: Int) -> some View {
         HStack(spacing: 2) {
             if controller.showingSettings {
                 IconButton(symbol: "chevron.left", label: "Back to history") {
                     controller.showingSettings = false
                 }
-                Text("Settings").font(style.font(15, .semibold))
+                Text(style.terminal ? "settings" : "Settings")
+                    .font(style.font(13, .semibold))
+                    .foregroundStyle(style.terminal ? style.accent : style.text)
+            } else if style.terminal {
+                Text("koppy")
+                    .font(style.font(13, .semibold))
+                    .foregroundStyle(style.accent)
+                    .padding(.leading, 6)
+                Text(controller.isExpanded ? "all clips" : "\(count) recent")
+                    .font(style.font(11))
+                    .foregroundStyle(style.secondary)
+                    .padding(.leading, 6)
             } else {
-                Text("Koppy").font(style.font(15, .semibold)).padding(.leading, 4)
+                Text("Koppy")
+                    .font(style.font(13, .semibold))
+                    .foregroundStyle(style.secondary)
+                    .padding(.leading, 6)
             }
             Spacer(minLength: 4)
             if !controller.showingSettings {
@@ -161,9 +176,8 @@ struct HistoryPanelView: View {
             }
             IconButton(symbol: "xmark", label: "Close Koppy") { controller.dismiss() }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(style.band)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
         .overlay(alignment: .bottom) { hairline }
     }
 
@@ -223,7 +237,7 @@ struct HistoryPanelView: View {
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .frame(height: 34)
-        .background(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous).fill(style.row))
+        .background(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous).fill(style.tile))
         .overlay(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous)
             .stroke(searchFocused ? style.accent : style.border, lineWidth: searchFocused ? 1.5 : 0.5))
     }
@@ -309,7 +323,7 @@ struct HistoryPanelView: View {
                 .foregroundStyle(selected ? style.onAccent : style.text)
                 .padding(.horizontal, 10)
                 .frame(height: 24)
-                .background(Capsule().fill(selected ? style.accent : style.row))
+                .background(Capsule().fill(selected ? style.accent : style.tile))
                 .overlay(Capsule().stroke(selected ? .clear : style.border, lineWidth: 0.5))
                 .contentShape(Capsule())
         }
@@ -415,8 +429,21 @@ struct HistoryPanelView: View {
 
     // MARK: Row and tile
 
-    private func rowFill(_ id: UUID, selected: Bool) -> Color {
-        selected ? style.rowSelected : (hoveredID == id ? style.rowHover : style.row)
+    /// List rows are flat (fill only when selected or hovered); tiles are always cards.
+    private func rowFill(_ id: UUID, selected: Bool, tile: Bool) -> Color {
+        if selected { return style.rowSelected }
+        if tile { return hoveredID == id ? style.tileHover : style.tile }
+        return hoveredID == id ? style.rowHover : .clear
+    }
+
+    private func kindTag(_ clip: ClipRecord) -> String? {
+        if clip.isSensitive { return "private" }
+        switch clip.kind {
+        case .text: return nil
+        case .link: return "link"
+        case .image: return "img"
+        case .files: return "files"
+        }
     }
 
     private func kindName(_ clip: ClipRecord) -> String {
@@ -438,12 +465,19 @@ struct HistoryPanelView: View {
     private func numberSlot(_ number: Int?) -> some View {
         Group {
             if let number {
-                Keycap(glyph: "\(number)", spoken: "\(number)")
+                if style.terminal {
+                    Text("\(number)")
+                        .font(style.font(12, .medium))
+                        .foregroundStyle(style.accent)
+                        .accessibilityLabel("\(number)")
+                } else {
+                    Keycap(glyph: "\(number)", spoken: "\(number)")
+                }
             } else {
                 Color.clear
             }
         }
-        .frame(width: 19, height: 19)
+        .frame(width: style.terminal ? 14 : 19, height: 19)
     }
 
     private func favoriteButton(_ clip: ClipRecord) -> some View {
@@ -483,9 +517,19 @@ struct HistoryPanelView: View {
                             }
                             .font(style.clipFont(13))
                         } else {
-                            Text(clip.isSensitive ? "Private item" : clip.preview)
-                                .font(style.clipFont(13))
-                                .lineLimit(controller.isExpanded ? 2 : 1)
+                            HStack(spacing: 6) {
+                                Text(clip.isSensitive ? (style.terminal ? "••••••••••" : "Private item") : clip.preview)
+                                    .font(style.clipFont(13))
+                                    .lineLimit(controller.isExpanded ? 2 : 1)
+                                if style.terminal, let tag = kindTag(clip) {
+                                    Text(tag)
+                                        .font(style.font(10))
+                                        .foregroundStyle(style.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(RoundedRectangle(cornerRadius: 3).fill(style.keycap))
+                                }
+                            }
                         }
                         Text(clip.isSensitive ? "Preview hidden" : clip.sourceApp)
                             .font(style.font(11))
@@ -495,16 +539,24 @@ struct HistoryPanelView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 10)
-                .padding(.vertical, style.rowPadding)
+                .padding(.vertical, controller.isExpanded ? style.rowPadding : style.compactRowPadding)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(accessibilityText(clip, number: number))
             .accessibilityHint("Pastes this clip")
-            favoriteButton(clip).padding(.horizontal, 4)
+            favoriteButton(clip)
+                .padding(.horizontal, 4)
+                .opacity(clip.isFavorite || selected || hoveredID == clip.id ? 1 : 0)
         }
         .background(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous)
-            .fill(rowFill(clip.id, selected: selected)))
+            .fill(rowFill(clip.id, selected: selected, tile: false)))
+        .overlay(alignment: .leading) {
+            if style.terminal && selected {
+                Rectangle().fill(style.accent).frame(width: 2)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous)
             .stroke(selected ? style.accent.opacity(style.selectionStrokeOpacity) : .clear,
                     lineWidth: style.selectionStroke))
@@ -557,7 +609,7 @@ struct HistoryPanelView: View {
             .padding(10)
             .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: style.rowRadius + 2, style: .continuous)
-                .fill(rowFill(clip.id, selected: selected)))
+                .fill(rowFill(clip.id, selected: selected, tile: true)))
             .overlay(RoundedRectangle(cornerRadius: style.rowRadius + 2, style: .continuous)
                 .stroke(selected ? style.accent.opacity(style.selectionStrokeOpacity) : .clear,
                         lineWidth: style.selectionStroke))
@@ -636,6 +688,25 @@ struct HistoryPanelView: View {
                     Text("System uses Frost in light mode and Smoke in dark mode.")
                         .font(style.font(11))
                         .foregroundStyle(style.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Transparency")
+                            Spacer(minLength: 8)
+                            Text(controller.reduceTransparency ? "Off (Reduce Transparency is on)"
+                                 : "\(Int((controller.transparency * 100).rounded()))%")
+                                .foregroundStyle(style.secondary)
+                        }
+                        Slider(value: $controller.transparency, in: 0...1)
+                            .disabled(controller.reduceTransparency)
+                            .onChange(of: controller.transparency) { _, _ in controller.saveAppearance() }
+                            .accessibilityLabel("Transparency")
+                            .accessibilityValue("\(Int((controller.transparency * 100).rounded())) percent")
+                        HStack {
+                            Text("Solid").font(style.font(11)).foregroundStyle(style.secondary)
+                            Spacer()
+                            Text("Clear").font(style.font(11)).foregroundStyle(style.secondary)
+                        }
+                    }
                     layoutPicker("Compact layout", selection: $controller.compactLayout)
                     layoutPicker("Expanded layout", selection: $controller.expandedLayout)
                 }

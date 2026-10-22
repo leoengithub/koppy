@@ -14,8 +14,7 @@ extension Color {
 
 /// Every visual decision for one resolved theme. Views read tokens from here and never
 /// hard-code colors, so Reduce Transparency and Increase Contrast apply everywhere.
-/// Immutable value type; `@unchecked` only because `KoppyTheme` (KoppyCore) is not
-/// declared `Sendable`.
+/// `@unchecked` only because `KoppyTheme` (KoppyCore) is not declared `Sendable`.
 struct KoppyStyle: @unchecked Sendable {
     /// Concrete theme; never `.system`.
     let theme: KoppyTheme
@@ -25,10 +24,14 @@ struct KoppyStyle: @unchecked Sendable {
     let increaseContrast: Bool
 
     let material: NSVisualEffectView.Material
+    /// Wash over the material. Its opacity follows the user's Transparency setting.
     let tint: Color
     let solidSurface: Color
+    /// Header and footer strips.
     let band: Color
-    let row: Color
+    /// Fill behind grid tiles, chips and the search field. List rows are flat.
+    let tile: Color
+    let tileHover: Color
     let rowHover: Color
     let rowSelected: Color
     let keycap: Color
@@ -44,16 +47,27 @@ struct KoppyStyle: @unchecked Sendable {
     let chromeDesign: Font.Design
     let panelRadius: CGFloat
     let rowRadius: CGFloat
+    /// Vertical padding inside a list row; compact uses `compactRowPadding`.
     let rowPadding: CGFloat
+    let compactRowPadding: CGFloat
     let rowSpacing: CGFloat
     let selectionStroke: CGFloat
     let selectionStrokeOpacity: Double
     /// Smoke keeps icons neutral so the accent only marks selection.
     let tintsIcons: Bool
+    /// Smoke: terminal look (bare digits, kind tags, lowercase header, leading selection bar).
+    let terminal: Bool
 
     var appearanceName: NSAppearance.Name { isDark ? .darkAqua : .aqua }
 
-    init(theme: KoppyTheme, systemDark: Bool, reduceTransparency: Bool, increaseContrast: Bool) {
+    /// Opacity of the tint at Transparency 0 (solid-ish) and 1 (most see-through).
+    private static func tintOpacity(max: Double, min: Double, transparency: Double) -> Double {
+        let t = Swift.min(Swift.max(transparency, 0), 1)
+        return max + (min - max) * t
+    }
+
+    init(theme: KoppyTheme, systemDark: Bool, reduceTransparency: Bool, increaseContrast: Bool,
+         transparency: Double = 0.65) {
         let resolved = theme.resolved(dark: systemDark)
         self.theme = resolved
         solid = reduceTransparency
@@ -66,12 +80,13 @@ struct KoppyStyle: @unchecked Sendable {
         case .smoke, .system:
             isDark = true
             material = .hudWindow
-            tint = Color(hex: 0x0E1318, opacity: 0.62)
-            solidSurface = Color(hex: 0x151B21)
-            band = Color.black.opacity(0.20)
-            row = Color.white.opacity(0.06)
-            rowHover = Color.white.opacity(0.11)
-            rowSelected = Color(hex: 0x6FF0B4, opacity: 0.16)
+            tint = Color(hex: 0x05080B, opacity: Self.tintOpacity(max: 0.96, min: 0.52, transparency: transparency))
+            solidSurface = Color(hex: 0x11161B)
+            band = Color.black.opacity(0.22)
+            tile = Color.white.opacity(0.07)
+            tileHover = Color.white.opacity(0.12)
+            rowHover = Color.white.opacity(0.07)
+            rowSelected = Color(hex: 0x6FF0B4, opacity: 0.13)
             keycap = Color.white.opacity(0.11)
             banner = Color(hex: 0x1C262D)
             edge = Color.white.opacity(0.16)
@@ -81,23 +96,26 @@ struct KoppyStyle: @unchecked Sendable {
             accent = Color(hex: 0x6FF0B4)
             onAccent = Color(hex: 0x06251A)
             clipDesign = .monospaced
-            chromeDesign = .default
+            chromeDesign = .monospaced
             panelRadius = 12
-            rowRadius = 6
+            rowRadius = 4
             rowPadding = 6
-            rowSpacing = 1
-            selectionStroke = 1
-            selectionStrokeOpacity = 0.7
+            compactRowPadding = 4
+            rowSpacing = 0
+            selectionStroke = 0
+            selectionStrokeOpacity = 0
             tintsIcons = false
+            terminal = true
         case .linen:
             isDark = false
-            material = .menu
-            tint = Color(hex: 0xFFF4E6, opacity: 0.60)
+            material = .sidebar
+            tint = Color(hex: 0xFFF1E0, opacity: Self.tintOpacity(max: 0.82, min: 0.14, transparency: transparency))
             solidSurface = Color(hex: 0xFBF1E4)
-            band = Color.white.opacity(0.45)
-            row = Color.white.opacity(0.60)
-            rowHover = Color.white.opacity(0.72)
-            rowSelected = Color.white.opacity(0.88)
+            band = Color.white.opacity(0.26)
+            tile = Color.white.opacity(0.50)
+            tileHover = Color.white.opacity(0.68)
+            rowHover = Color(hex: 0x33231B, opacity: 0.06)
+            rowSelected = Color.white.opacity(0.78)
             keycap = Color.white.opacity(0.7)
             banner = Color(hex: 0xFFF8EF)
             edge = Color.white.opacity(0.65)
@@ -111,18 +129,21 @@ struct KoppyStyle: @unchecked Sendable {
             panelRadius = 22
             rowRadius = 14
             rowPadding = 11
-            rowSpacing = 6
+            compactRowPadding = 6
+            rowSpacing = 4
             selectionStroke = 1.5
             selectionStrokeOpacity = 1
             tintsIcons = true
+            terminal = false
         case .frost:
             isDark = false
-            material = .popover
-            tint = Color.white.opacity(0.50)
+            material = .sidebar
+            tint = Color.white.opacity(Self.tintOpacity(max: 0.78, min: 0.12, transparency: transparency))
             solidSurface = Color(hex: 0xF4F7FA)
-            band = Color.white.opacity(0.45)
-            row = Color.white.opacity(0.60)
-            rowHover = Color.white.opacity(0.68)
+            band = Color.white.opacity(0.22)
+            tile = Color.white.opacity(0.45)
+            tileHover = Color.white.opacity(0.62)
+            rowHover = Color.black.opacity(0.05)
             rowSelected = Color(hex: 0x2B63C9, opacity: 0.18)
             keycap = Color.white.opacity(0.7)
             banner = Color(hex: 0xF9FBFD)
@@ -137,10 +158,12 @@ struct KoppyStyle: @unchecked Sendable {
             panelRadius = 16
             rowRadius = 9
             rowPadding = 8
-            rowSpacing = 2
+            compactRowPadding = 5
+            rowSpacing = 1
             selectionStroke = 1
-            selectionStrokeOpacity = 0.5
+            selectionStrokeOpacity = 0.45
             tintsIcons = true
+            terminal = false
         }
 
         text = ink
