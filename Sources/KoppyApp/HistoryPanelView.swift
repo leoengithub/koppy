@@ -109,7 +109,6 @@ struct HistoryPanelView: View {
         .environment(\.colorScheme, style.isDark ? .dark : .light)
         .tint(style.accent)
         .foregroundStyle(style.text)
-        .padding(6)
         .frame(minWidth: 290, minHeight: 260)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controller.theme)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controller.showKeyLabels)
