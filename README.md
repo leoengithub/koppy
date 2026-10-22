@@ -58,6 +58,12 @@ Detection is limited to those markers and configured source apps. An unrecognize
 
 The local `.app` is signed ad hoc, not notarized for redistribution. The build pins its code requirement to the bundle ID so rebuilds keep the Accessibility grant; after the first build with this change, remove Koppy from the Accessibility list (−) and add it again once. The build makes no downloads.
 
+## Releases
+
+Every push to `main` runs `.github/workflows/release.yml` on a macOS 15 runner: it runs the checks, builds the app with `scripts/build-app.sh`, and publishes a GitHub release with `Koppy-<version>.zip` and its SHA-256. The version is the latest `v*` tag with the minor bumped (`v0.1.0`, `v0.2.0`, …), stamped into `Info.plist` during the build only; the build number is the workflow run number. To change the major, push a tag such as `v1.0.0`; the next release is then `v1.1.0`. Pull requests run the same build without publishing.
+
+The release build is ad hoc signed, not notarized, so after unzipping a download run `xattr -dr com.apple.quarantine Koppy.app` once before opening it.
+
 ## Build and checks
 
 With the macOS Command Line Tools already installed:

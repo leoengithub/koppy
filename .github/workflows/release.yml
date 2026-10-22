@@ -1,0 +1,115 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Run checks
+        run: swift run --disable-automatic-resolution KoppyCoreChecks
+
+      - name: Compute version
+        id: version
+        run: |
+          # Next version = latest v<major>.<minor>.<patch> tag with the minor bumped.
+          # No tag yet starts at 0.1.0. To change the major, push a tag like v1.0.0.
+          latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+          if [ -z "$latest" ]; then
+            version=0.1.0
+          else
+            IFS=. read -r major minor _ <<< "${latest#v}"
+            version="${major}.$((minor + 1)).0"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp version into Info.plist
+        run: |
+          /usr/libexec/PlistBuddy \
+            -c "Set :CFBundleShortVersionString ${{ steps.version.outputs.version }}" \
+            -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" \
+            Resources/Info.plist
+
+      - name: Build app
+        run: ./scripts/build-app.sh
+
+      - name: Verify bundle
+        run: |
+          codesign --verify --deep --strict dist/Koppy.app
+          codesign -d -r- dist/Koppy.app 2>&1 | grep 'com.leo.koppy'
+          lipo -archs dist/Koppy.app/Contents/MacOS/Koppy
+
+      - name: Package
+        run: |
+          cd dist
+          ditto -c -k --keepParent Koppy.app "Koppy-${{ steps.version.outputs.version }}.zip"
+          shasum -a 256 "Koppy-${{ steps.version.outputs.version }}.zip" > "Koppy-${{ steps.version.outputs.version }}.zip.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Koppy-${{ steps.version.outputs.version }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Koppy-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          cat > notes.md <<EOF
+          Apple Silicon, macOS 15.5 or later. Built from ${GITHUB_SHA::7}.
+
+          The app is signed ad hoc, not notarized. After unzipping, run once:
+
+          \`\`\`sh
+          xattr -dr com.apple.quarantine Koppy.app
+          \`\`\`
+
+          Then open it and grant Accessibility access for automatic paste.
+          EOF
+          gh release create "v${VERSION}" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Koppy ${VERSION}" \
+            --notes-file notes.md \
+            --generate-notes \
+            --latest
