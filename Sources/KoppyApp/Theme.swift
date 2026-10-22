@@ -37,6 +37,8 @@ struct KoppyStyle: @unchecked Sendable {
     let keycap: Color
     let banner: Color
     let border: Color
+    /// Outer hairline that defines the panel edge now that the window has no shadow.
+    let outline: Color
     let separator: Color
     let text: Color
     let secondary: Color
@@ -96,6 +98,7 @@ struct KoppyStyle: @unchecked Sendable {
             keycap = Color.white.opacity(0.11)
             banner = Color(hex: 0x1C262D)
             edge = Color.white.opacity(0.16)
+            outline = Color.black.opacity(0.55)
             separator = Color.white.opacity(0.10)
             ink = Color(hex: 0xE8F0EA)
             quiet = Color(hex: 0xB4C6BA)
@@ -126,6 +129,7 @@ struct KoppyStyle: @unchecked Sendable {
             keycap = Color.white.opacity(0.7)
             banner = Color(hex: 0xFFF8EF)
             edge = Color.white.opacity(0.65)
+            outline = Color(hex: 0x33231B, opacity: 0.22)
             separator = Color(hex: 0x33231B, opacity: 0.10)
             ink = Color(hex: 0x33231B)
             quiet = Color(hex: 0x432D20)
@@ -156,6 +160,7 @@ struct KoppyStyle: @unchecked Sendable {
             keycap = Color.white.opacity(0.7)
             banner = Color(hex: 0xF9FBFD)
             edge = Color.white.opacity(0.65)
+            outline = Color(hex: 0x18222D, opacity: 0.22)
             separator = Color.black.opacity(0.10)
             ink = Color(hex: 0x18222D)
             quiet = Color(hex: 0x2B3743)

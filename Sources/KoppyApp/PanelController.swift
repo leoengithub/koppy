@@ -32,7 +32,10 @@ final class PanelController {
         window.isReleasedWhenClosed = false
         window.backgroundColor = .clear
         window.isOpaque = false
-        window.hasShadow = true
+        // The system shadow is cast from the window's alpha, so under a translucent panel it
+        // darkens the edge into a ring and follows the shape unevenly at the corners. The
+        // panel draws its own hairline outline instead.
+        window.hasShadow = false
         window.contentView = NSHostingView(rootView: HistoryPanelView(controller: owner))
         // Koppy is usually not the active app, so hide when focus moves elsewhere.
         resignObserver = NotificationCenter.default.addObserver(
