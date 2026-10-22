@@ -164,17 +164,18 @@ public final class HistoryStore: ObservableObject {
 
     /// A clip removed from history whose payload is kept until `purge`, so it can be restored.
     public struct DeletedClip {
+        /// Unique per deletion, so timers and undo never act on a different deletion of the same clip.
+        public let token = UUID()
         public let clip: ClipRecord
         fileprivate let index: Int
     }
 
     /// Removes a clip from history but keeps its payload file for `restore`.
     /// Call `purge` once the undo window has passed.
-    public func softDelete(_ clip: ClipRecord) throws -> DeletedClip {
+    /// Returns nil when the clip is no longer in history (nothing was removed).
+    public func softDelete(_ clip: ClipRecord) throws -> DeletedClip? {
         try checkWritable()
-        guard let index = clips.firstIndex(where: { $0.id == clip.id }) else {
-            return DeletedClip(clip: clip, index: 0)
-        }
+        guard let index = clips.firstIndex(where: { $0.id == clip.id }) else { return nil }
         var updated = clips
         let removed = updated.remove(at: index)
         try persist(updated)
@@ -188,6 +189,11 @@ public final class HistoryStore: ObservableObject {
     public func restore(_ deleted: DeletedClip) throws -> Bool {
         try checkWritable()
         var record = deleted.clip
+        // Already back in history (stale or repeated restore): its payload is in use, keep it.
+        if clips.contains(where: { $0.id == record.id }) { return true }
+        // Purged (or lost) payload: restoring would create an unpasteable entry.
+        guard FileManager.default.fileExists(
+            atPath: payloadDirectory.appendingPathComponent(record.payloadFile).path) else { return false }
         if clips.contains(where: { $0.kind == record.kind && $0.contentHash == record.contentHash }) {
             try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(record.payloadFile))
             return false
