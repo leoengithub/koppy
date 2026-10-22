@@ -60,6 +60,10 @@ struct KoppyStyle: @unchecked Sendable {
     /// Smoke: terminal look (bare digits, kind tags, lowercase header, leading selection bar).
     let terminal: Bool
 
+    /// Corner radius of a titled macOS window; the blur behind the panel follows it, so
+    /// every theme draws its outer shape with exactly this radius.
+    static let windowRadius: CGFloat = 16
+
     var appearanceName: NSAppearance.Name { isDark ? .darkAqua : .aqua }
 
     /// Opacity of the tint at Transparency 0 (solid-ish) and 1 (most see-through).
@@ -99,7 +103,7 @@ struct KoppyStyle: @unchecked Sendable {
             onAccent = Color(hex: 0x06251A)
             clipDesign = .monospaced
             chromeDesign = .monospaced
-            panelRadius = 12
+            panelRadius = Self.windowRadius
             blurRadius = 34
             rowRadius = 4
             rowPadding = 6
@@ -129,7 +133,7 @@ struct KoppyStyle: @unchecked Sendable {
             onAccent = Color.white
             clipDesign = .rounded
             chromeDesign = .rounded
-            panelRadius = 22
+            panelRadius = Self.windowRadius
             blurRadius = 26
             rowRadius = 14
             rowPadding = 11
@@ -159,7 +163,7 @@ struct KoppyStyle: @unchecked Sendable {
             onAccent = Color.white
             clipDesign = .default
             chromeDesign = .default
-            panelRadius = 16
+            panelRadius = Self.windowRadius
             blurRadius = 28
             rowRadius = 9
             rowPadding = 8
@@ -235,7 +239,6 @@ final class BlurBackdropView: NSView {
     private var blurApplied = false
 
     var radius = 28 { didSet { if radius != oldValue { refresh() } } }
-    var cornerRadius: CGFloat = 16 { didSet { if cornerRadius != oldValue { refresh() } } }
     var material: NSVisualEffectView.Material = .sidebar { didSet { fallback.material = material } }
     var appearanceName: NSAppearance.Name = .aqua {
         didSet { fallback.appearance = NSAppearance(named: appearanceName) }
@@ -271,12 +274,6 @@ final class BlurBackdropView: NSView {
         guard let window else { return }
         blurApplied = MainActor.assumeIsolated { WindowBlur.set(radius: radius, on: window) }
         fallback.isHidden = blurApplied
-        // Round the window contents so the rectangular blur does not show past the corners.
-        if let layer = window.contentView?.layer {
-            layer.cornerRadius = cornerRadius
-            layer.cornerCurve = .continuous
-            layer.masksToBounds = true
-        }
         DispatchQueue.main.async { window.invalidateShadow() }
     }
 }
@@ -289,7 +286,6 @@ struct GlassBackground: NSViewRepresentable {
 
     func updateNSView(_ view: BlurBackdropView, context: Context) {
         view.radius = style.blurRadius
-        view.cornerRadius = style.panelRadius
         view.material = style.material
         view.appearanceName = style.appearanceName
     }
