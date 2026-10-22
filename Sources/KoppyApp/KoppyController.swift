@@ -242,13 +242,6 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         keepingStatusAction = false
     }
 
-    /// VoiceOver announcement; the panel closes right after a paste, so it is posted on the app.
-    func announce(_ message: String) {
-        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                             userInfo: [.announcement: message,
-                                        .priority: NSAccessibilityPriorityLevel.high.rawValue])
-    }
-
     private func use(_ clip: ClipRecord, copyOnly: Bool) {
         do {
             let bytes = try store.payload(for: clip)
@@ -284,21 +277,18 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
             if clip.isSensitive { scheduleSensitiveClear(changeCount: board.changeCount) }
             if soundEnabled { NSSound.beep() }
             if copyOnly {
-                announce("Copied")
                 statusText = clip.isSensitive ? "Copied privately. The clipboard clears in 30 seconds if unchanged." : "Copied to clipboard."
                 return
             }
             guard AXIsProcessTrusted() else {
                 let options: NSDictionary = ["AXTrustedCheckOptionPrompt" as NSString: true]
                 _ = AXIsProcessTrustedWithOptions(options)
-                announce("Copied")
                 statusText = "Copied only. Enable Koppy in System Settings → Privacy & Security → Accessibility to paste automatically."
                 return
             }
             guard let app = lastExternalApp,
                   app.bundleIdentifier != Bundle.main.bundleIdentifier,
                   app.activate(options: []) else {
-                announce("Copied")
                 statusText = "Copied only. Open the target app and paste there."
                 return
             }
@@ -308,9 +298,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
                 guard let self else { return }
                 if self.sendPasteEvent() {
                     self.statusText = nil
-                    self.announce("Pasted")
                 } else {
-                    self.announce("Copied")
                     self.statusText = "Copied only. Koppy could not send Paste to the target app."
                     self.panel?.window.makeKeyAndOrderFront(nil)
                 }
@@ -512,13 +500,6 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    /// Selection summary for assistive tech, e.g. "Row 2. https://… from Safari".
-    var selectionAnnouncement: String? {
-        guard let clip = selectedClip else { return nil }
-        let row = rowNumber(for: clip).map { "Row \($0). " } ?? ""
-        return "\(row)\(clip.isSensitive ? "Private item" : clip.preview) from \(clip.sourceApp)"
-    }
-
     private func moveSelection(_ move: SelectionMove) {
         let clips = visibleClips
         let current = clips.firstIndex(where: { $0.id == selectedClipID })
@@ -526,7 +507,6 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
                                                  sectionSizes: sections.map { $0.clips.count },
                                                  layout: activeLayout, columns: gridColumns) else { return }
         selectedClipID = clips[next].id
-        if let text = selectionAnnouncement { announce(text) }
     }
 
     private func pasteRow(_ number: Int, copyOnly: Bool) {
