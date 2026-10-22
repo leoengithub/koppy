@@ -104,7 +104,8 @@ struct HistoryPanelView: View {
         }
         .background { PanelSurface(style: style) }
         .clipShape(shape)
-        .overlay(shape.stroke(style.border, lineWidth: 0.5))
+        .overlay(shape.inset(by: 0.5).stroke(style.border, lineWidth: 0.5))
+        .overlay(shape.strokeBorder(style.outline, lineWidth: 0.5))
         .environment(\.koppyStyle, style)
         .environment(\.colorScheme, style.isDark ? .dark : .light)
         .tint(style.accent)

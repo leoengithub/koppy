@@ -1,11 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Borderless panels refuse key status by default; Koppy needs it for keyboard input.
-private final class KoppyPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-}
-
 @MainActor
 final class PanelController {
     let window: NSPanel
@@ -17,10 +12,18 @@ final class PanelController {
         self.owner = owner
         // Non-activating so the panel takes keyboard focus without asking macOS to
         // activate Koppy; that request can be declined, leaving the panel unfocused.
-        window = KoppyPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 350),
-                            styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
+        // A titled window keeps the system's rounded window shape, which is also the shape
+        // the window server blurs behind it; a borderless one blurs a plain rectangle and
+        // shows light wedges past the rounded content corners.
+        window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 350),
+                         styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
+                         backing: .buffered, defer: false)
         window.title = "Koppy"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.standardWindowButton(.closeButton)?.isHidden = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
         window.isMovableByWindowBackground = false
         window.isFloatingPanel = true
         window.level = .floating
@@ -29,7 +32,10 @@ final class PanelController {
         window.isReleasedWhenClosed = false
         window.backgroundColor = .clear
         window.isOpaque = false
-        window.hasShadow = true
+        // The system shadow is cast from the window's alpha, so under a translucent panel it
+        // darkens the edge into a ring and follows the shape unevenly at the corners. The
+        // panel draws its own hairline outline instead.
+        window.hasShadow = false
         window.contentView = NSHostingView(rootView: HistoryPanelView(controller: owner))
         // Koppy is usually not the active app, so hide when focus moves elsewhere.
         resignObserver = NotificationCenter.default.addObserver(
