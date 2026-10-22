@@ -25,10 +25,11 @@ public struct ClipRecord: Identifiable, Codable, Equatable {
     public var contentHash: String
     public var payloadFile: String
     public var isSensitive: Bool
+    public var isFavorite: Bool
 
     public init(id: UUID, kind: ClipKind, createdAt: Date, sourceApp: String,
                 sourceBundleID: String?, preview: String, contentHash: String,
-                payloadFile: String, isSensitive: Bool) {
+                payloadFile: String, isSensitive: Bool, isFavorite: Bool = false) {
         self.id = id
         self.kind = kind
         self.createdAt = createdAt
@@ -38,6 +39,26 @@ public struct ClipRecord: Identifiable, Codable, Equatable {
         self.contentHash = contentHash
         self.payloadFile = payloadFile
         self.isSensitive = isSensitive
+        self.isFavorite = isFavorite
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, createdAt, sourceApp, sourceBundleID, preview
+        case contentHash, payloadFile, isSensitive, isFavorite
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        kind = try values.decode(ClipKind.self, forKey: .kind)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        sourceApp = try values.decode(String.self, forKey: .sourceApp)
+        sourceBundleID = try values.decodeIfPresent(String.self, forKey: .sourceBundleID)
+        preview = try values.decode(String.self, forKey: .preview)
+        contentHash = try values.decode(String.self, forKey: .contentHash)
+        payloadFile = try values.decode(String.self, forKey: .payloadFile)
+        isSensitive = try values.decode(Bool.self, forKey: .isSensitive)
+        isFavorite = try values.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
     }
 }
 
@@ -66,6 +87,7 @@ public enum KoppyStorageError: LocalizedError {
     case keychain(OSStatus)
     case invalidSecret
     case invalidIndex
+    case favoriteLimitReached
 
     public var errorDescription: String? {
         switch self {
@@ -74,6 +96,7 @@ public enum KoppyStorageError: LocalizedError {
         case .keychain(let code): return "The local encryption key is unavailable (\(code))."
         case .invalidSecret: return "This encrypted clip could not be opened."
         case .invalidIndex: return "The history index contains an invalid payload reference."
+        case .favoriteLimitReached: return "You can save up to 50 favorites. Remove a star before adding another."
         }
     }
 }
