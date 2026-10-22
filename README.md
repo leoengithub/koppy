@@ -56,7 +56,7 @@ History stays in `~/Library/Application Support/Koppy`. Regular clips are stored
 
 Detection is limited to those markers and configured source apps. An unrecognized secret can enter ordinary, unencrypted history. You can mark a saved clip sensitive from its context menu. Koppy does not scan clipboard text to guess whether it is a password.
 
-The local `.app` is signed ad hoc, not notarized for redistribution. Rebuilding it may require granting Accessibility permission again. The build makes no downloads.
+The local `.app` is signed ad hoc, not notarized for redistribution. The build pins its code requirement to the bundle ID so rebuilds keep the Accessibility grant; after the first build with this change, remove Koppy from the Accessibility list (−) and add it again once. The build makes no downloads.
 
 ## Build and checks
 
