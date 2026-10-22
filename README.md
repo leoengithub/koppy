@@ -60,7 +60,7 @@ The local `.app` is signed ad hoc, not notarized for redistribution. The build p
 
 ## Releases
 
-Every push to `main` runs `.github/workflows/release.yml` on a macOS 15 runner: it runs the checks, builds the app with `scripts/build-app.sh`, and publishes a GitHub release `v0.1.<run number>` with `Koppy-<version>.zip` and its SHA-256. The version is stamped into `Info.plist` during the build only; change the `0.1` prefix in `Resources/Info.plist` to cut a new minor. Pull requests run the same build without publishing.
+Every push to `main` runs `.github/workflows/release.yml` on a macOS 15 runner: it runs the checks, builds the app with `scripts/build-app.sh`, and publishes a GitHub release with `Koppy-<version>.zip` and its SHA-256. The version is the latest `v*` tag with the minor bumped (`v0.1.0`, `v0.2.0`, …), stamped into `Info.plist` during the build only; the build number is the workflow run number. To change the major, push a tag such as `v1.0.0`; the next release is then `v1.1.0`. Pull requests run the same build without publishing.
 
 The release build is ad hoc signed, not notarized, so after unzipping a download run `xattr -dr com.apple.quarantine Koppy.app` once before opening it.
 
