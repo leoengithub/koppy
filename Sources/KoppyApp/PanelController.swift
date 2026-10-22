@@ -6,11 +6,14 @@ final class PanelController {
     let window: NSPanel
     private weak var owner: KoppyController?
     private var compactFrame: NSRect = .zero
+    private var resignObserver: NSObjectProtocol?
 
     init(owner: KoppyController) {
         self.owner = owner
+        // Non-activating so the panel takes keyboard focus without asking macOS to
+        // activate Koppy; that request can be declined, leaving the panel unfocused.
         window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 350),
-                         styleMask: [.titled, .fullSizeContentView],
+                         styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
                          backing: .buffered, defer: false)
         window.title = "Koppy"
         window.titleVisibility = .hidden
@@ -22,11 +25,19 @@ final class PanelController {
         window.isFloatingPanel = true
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.hidesOnDeactivate = true
+        window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.backgroundColor = .clear
         window.contentView = NSHostingView(rootView: HistoryPanelView(controller: owner))
+        // Koppy is usually not the active app, so hide when focus moves elsewhere.
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hide() }
+        }
     }
+
+    var isShowing: Bool { window.isVisible && window.isKeyWindow }
 
     func showCompact() {
         let pointer = NSEvent.mouseLocation
@@ -38,7 +49,6 @@ final class PanelController {
         let y = min(max(pointer.y - size.height + 20, bounds.minY + 12), bounds.maxY - size.height - 12)
         compactFrame = NSRect(origin: NSPoint(x: x, y: y), size: size)
         window.setFrame(compactFrame, display: true, animate: false)
-        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 

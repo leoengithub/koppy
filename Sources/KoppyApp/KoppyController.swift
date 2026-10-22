@@ -92,7 +92,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func togglePanel() {
-        if panel?.window.isVisible == true {
+        if panel?.isShowing == true {
             panel?.hide()
         } else {
             openCompact()
@@ -179,10 +179,11 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
                 statusText = "Copied only. Open the target app and paste there."
                 return
             }
+            // The panel holds keyboard focus, so it must close before Paste is sent.
+            panel?.hide()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
                 guard let self else { return }
                 if self.sendPasteEvent() {
-                    self.panel?.hide()
                     self.statusText = nil
                 } else {
                     self.statusText = "Copied only. Koppy could not send Paste to the target app."
