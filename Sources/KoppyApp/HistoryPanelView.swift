@@ -54,6 +54,7 @@ struct HistoryPanelView: View {
                 settings
             } else {
                 if controller.isExpanded { searchAndFilters }
+                else if controller.searchVisible { compactSearch }
                 clipList
                 footer
             }
@@ -116,6 +117,10 @@ struct HistoryPanelView: View {
                 .font(.system(size: 12))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if let action = controller.statusAction {
+                Button(action.title) { action.perform() }
+                    .buttonStyle(.borderless)
+            }
             Button { controller.statusText = nil } label: { Image(systemName: "xmark") }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss status")
@@ -124,6 +129,21 @@ struct HistoryPanelView: View {
         .background(palette.selected)
         .padding(.horizontal, 10)
         .padding(.top, 9)
+    }
+
+    private var compactSearch: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(palette.secondary)
+            TextField("Search recent clips", text: $controller.searchText)
+                .textFieldStyle(.plain)
+                .accessibilityLabel("Search recent clips")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(palette.row)
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
     }
 
     private var searchAndFilters: some View {
@@ -383,6 +403,22 @@ struct HistoryPanelView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(palette.secondary)
                 }
+                Divider()
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("Appearance").font(.system(size: 14, weight: .semibold))
+                    Picker("Theme", selection: $controller.theme) {
+                        ForEach(KoppyTheme.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    Picker("Compact layout", selection: $controller.compactLayout) {
+                        ForEach(ClipLayout.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    Picker("Expanded layout", selection: $controller.expandedLayout) {
+                        ForEach(ClipLayout.allCases) { Text($0.displayName).tag($0) }
+                    }
+                }
+                .onChange(of: controller.theme) { _, _ in controller.saveAppearance() }
+                .onChange(of: controller.compactLayout) { _, _ in controller.saveAppearance() }
+                .onChange(of: controller.expandedLayout) { _, _ in controller.saveAppearance() }
                 Divider()
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Global shortcut").font(.system(size: 14, weight: .semibold))

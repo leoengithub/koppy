@@ -72,6 +72,38 @@ final class PanelController {
         window.makeKeyAndOrderFront(nil)
     }
 
+    /// Moves keyboard focus into the search field. The field may not be in the view
+    /// tree yet (compact reveals it on demand), so retry briefly.
+    func focusSearchField() {
+        for delay in [0.0, 0.05, 0.12] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, let field = self.searchField() else { return }
+                if !(self.window.firstResponder is NSText) {
+                    self.window.makeFirstResponder(field)
+                }
+                // Seeded text must not be selected, or the next key would replace it.
+                if let editor = self.window.firstResponder as? NSText,
+                   editor.selectedRange.length > 0,
+                   editor.selectedRange.length == (editor.string as NSString).length {
+                    editor.selectedRange = NSRange(location: editor.selectedRange.length, length: 0)
+                }
+            }
+        }
+    }
+
+    func blurSearch() {
+        if window.firstResponder is NSText { window.makeFirstResponder(nil) }
+    }
+
+    private func searchField() -> NSTextField? {
+        func find(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            for sub in view.subviews { if let found = find(in: sub) { return found } }
+            return nil
+        }
+        return window.contentView.flatMap(find(in:))
+    }
+
     func hide() {
         window.orderOut(nil)
     }
