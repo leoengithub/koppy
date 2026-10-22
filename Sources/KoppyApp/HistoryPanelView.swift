@@ -114,7 +114,6 @@ struct HistoryPanelView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controller.showKeyLabels)
         .onAppear { syncColumns() }
         .onChange(of: controller.activeLayout) { _, _ in syncColumns() }
-        .onChange(of: controller.searchFocusToken) { _, _ in searchFocused = true }
         .alert("Delete favorite?", isPresented: Binding(
             get: { controller.favoritePendingDeletion != nil },
             set: { if !$0 { controller.favoritePendingDeletion = nil } }
@@ -181,6 +180,12 @@ struct HistoryPanelView: View {
                 .font(style.font(12))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if let action = controller.statusAction {
+                Button(action.title) { action.perform() }
+                    .buttonStyle(.borderless)
+                    .font(style.font(12, .semibold))
+                    .foregroundStyle(style.accent)
+            }
             IconButton(symbol: "xmark", label: "Dismiss status") { controller.statusText = nil }
         }
         .padding(.leading, 10)
@@ -200,12 +205,15 @@ struct HistoryPanelView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(style.secondary)
                 .accessibilityHidden(true)
-            TextField("Search clips, or try type:link", text: $controller.searchText)
+            TextField(controller.isExpanded ? "Search clips, or try type:link" : "Search recent clips",
+                      text: $controller.searchText)
                 .textFieldStyle(.plain)
                 .font(style.font(13))
                 .focused($searchFocused)
                 .accessibilityLabel("Search clips")
-                .accessibilityHint("Supports type: and app: filters, for example type:link app:Safari")
+                .accessibilityHint(controller.isExpanded
+                                   ? "Supports type: and app: filters, for example type:link app:Safari"
+                                   : "Searches recent clips")
             if !controller.searchText.isEmpty {
                 IconButton(symbol: "xmark.circle.fill", label: "Clear search") { controller.searchText = "" }
             } else if !searchFocused {
@@ -228,6 +236,27 @@ struct HistoryPanelView: View {
     private var searchAndFilters: some View {
         VStack(spacing: 8) {
             searchField
+            if !controller.parsedSearch.chips.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(controller.parsedSearch.chips) { token in
+                        Button { controller.removeSearchChip(token) } label: {
+                            HStack(spacing: 4) {
+                                Text(token.label).font(style.font(11, .medium))
+                                Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+                            }
+                            .foregroundStyle(style.accent)
+                            .padding(.horizontal, 8)
+                            .frame(height: 20)
+                            .background(Capsule().fill(style.rowSelected))
+                            .overlay(Capsule().stroke(style.accent.opacity(0.5), lineWidth: 0.5))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Filter \(token.label)")
+                        .accessibilityHint("Removes this filter")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
             HStack(spacing: 6) {
                 chip("All", selected: controller.kindFilter.isEmpty) { controller.kindFilter = "" }
                 ForEach(ClipKind.allCases) { kind in
@@ -571,7 +600,7 @@ struct HistoryPanelView: View {
                     Spacer(minLength: 0)
                     Button("Capture") { controller.captureScreenshot() }
                     Button("Clear recent") { controller.confirmingClear = true }
-                    IconButton(symbol: "gearshape", label: "Settings") { controller.showingSettings = true }
+                    IconButton(symbol: "gearshape", label: "Settings") { controller.openSettings() }
                 }
             } else {
                 KeyHint(glyph: "⏎", spoken: "Return", label: "Paste", showLabel: controller.showKeyLabels) {
@@ -582,8 +611,7 @@ struct HistoryPanelView: View {
                 }
                 Spacer(minLength: 0)
                 KeyHint(glyph: "/", spoken: "Slash", label: "Search", showLabel: controller.showKeyLabels) {
-                    controller.searchVisible = true
-                    controller.searchFocusToken += 1
+                    controller.focusSearch()
                 }
             }
         }
