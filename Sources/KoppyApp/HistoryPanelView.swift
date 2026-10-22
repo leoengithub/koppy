@@ -2,33 +2,60 @@ import AppKit
 import KoppyCore
 import SwiftUI
 
-private struct MistPalette {
-    let surface: Color
-    let row: Color
-    let selected: Color
-    let border: Color
-    let text: Color
-    let secondary: Color
-    let accent: Color
+/// Decoded image thumbnails, so scrolling a grid does not re-read payloads from disk.
+@MainActor
+private enum ThumbnailCache {
+    static let images = NSCache<NSUUID, NSImage>()
 
-    init(dark: Bool) {
-        if dark {
-            surface = Color(red: 0.105, green: 0.145, blue: 0.17)
-            row = Color(red: 0.14, green: 0.19, blue: 0.22)
-            selected = Color(red: 0.20, green: 0.30, blue: 0.39)
-            border = Color(red: 0.30, green: 0.39, blue: 0.44)
-            text = Color(red: 0.94, green: 0.97, blue: 0.98)
-            secondary = Color(red: 0.70, green: 0.78, blue: 0.82)
-            accent = Color(red: 0.57, green: 0.75, blue: 0.99)
-        } else {
-            surface = Color(red: 0.965, green: 0.978, blue: 0.985)
-            row = Color.white.opacity(0.72)
-            selected = Color(red: 0.87, green: 0.93, blue: 0.99)
-            border = Color(red: 0.75, green: 0.82, blue: 0.86)
-            text = Color(red: 0.13, green: 0.21, blue: 0.25)
-            secondary = Color(red: 0.33, green: 0.42, blue: 0.47)
-            accent = Color(red: 0.19, green: 0.36, blue: 0.57)
+    static func image(for clip: ClipRecord, store: HistoryStore) -> NSImage? {
+        let key = clip.id as NSUUID
+        if let cached = images.object(forKey: key) { return cached }
+        guard let data = try? store.payload(for: clip), let image = NSImage(data: data) else { return nil }
+        images.setObject(image, forKey: key)
+        return image
+    }
+}
+
+/// One evaluation of the controller's rows, shared by every part of a single render.
+@MainActor
+private struct Listing {
+    let sections: [ClipSection]
+    let numbers: [UUID: Int]
+    let selected: ClipRecord?
+
+    init(controller: KoppyController) {
+        sections = controller.sections
+        let flat = sections.flatMap(\.clips)
+        numbers = Dictionary(uniqueKeysWithValues: flat.prefix(QuickPick.maxRows).enumerated().map { ($1.id, $0 + 1) })
+        selected = flat.first(where: { $0.id == controller.selectedClipID }) ?? flat.first
+    }
+
+    var isEmpty: Bool { sections.isEmpty }
+}
+
+private struct IconButton: View {
+    @Environment(\.koppyStyle) private var style
+    @State private var hovering = false
+    let symbol: String
+    let label: String
+    var active = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(active ? style.accent : style.secondary)
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hovering ? style.rowHover : .clear))
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -36,15 +63,27 @@ struct HistoryPanelView: View {
     @ObservedObject private var controller: KoppyController
     @ObservedObject private var store: HistoryStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var searchFocused: Bool
+    @State private var hoveredID: UUID?
 
     init(controller: KoppyController) {
         self.controller = controller
         self.store = controller.store
     }
 
-    private var palette: MistPalette { MistPalette(dark: scheme == .dark) }
+    private var style: KoppyStyle {
+        KoppyStyle(theme: controller.theme, systemDark: scheme == .dark,
+                   reduceTransparency: controller.reduceTransparency,
+                   increaseContrast: controller.increaseContrast)
+    }
+
+    private var layout: ClipLayout { controller.activeLayout }
 
     var body: some View {
+        let style = self.style
+        let listing = Listing(controller: controller)
+        let shape = RoundedRectangle(cornerRadius: style.panelRadius, style: .continuous)
         VStack(spacing: 0) {
             header
             if let status = controller.statusText {
@@ -53,18 +92,29 @@ struct HistoryPanelView: View {
             if controller.showingSettings {
                 settings
             } else {
-                if controller.isExpanded { searchAndFilters }
-                clipList
-                footer
+                if controller.isExpanded {
+                    searchAndFilters
+                } else if controller.searchVisible {
+                    searchField.padding(.horizontal, 12).padding(.vertical, 8)
+                }
+                clipList(listing)
+                footer(listing)
             }
         }
-        .background(palette.surface)
-        .foregroundStyle(palette.text)
-        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
-            .stroke(palette.border, lineWidth: 1))
+        .background { PanelSurface(style: style) }
+        .clipShape(shape)
+        .overlay(shape.stroke(style.border, lineWidth: 0.5))
+        .environment(\.koppyStyle, style)
+        .environment(\.colorScheme, style.isDark ? .dark : .light)
+        .tint(style.accent)
+        .foregroundStyle(style.text)
         .padding(6)
         .frame(minWidth: 290, minHeight: 260)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controller.theme)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controller.showKeyLabels)
+        .onAppear { syncColumns() }
+        .onChange(of: controller.activeLayout) { _, _ in syncColumns() }
+        .onChange(of: controller.searchFocusToken) { _, _ in searchFocused = true }
         .alert("Delete favorite?", isPresented: Binding(
             get: { controller.favoritePendingDeletion != nil },
             set: { if !$0 { controller.favoritePendingDeletion = nil } }
@@ -76,151 +126,244 @@ struct HistoryPanelView: View {
         }
     }
 
+    private func syncColumns() {
+        controller.gridColumns = layout == .grid ? 2 : 1
+    }
+
+    // MARK: Header and banner
+
     private var header: some View {
-        HStack(spacing: 10) {
-            Text("Koppy")
-                .font(.system(size: 16, weight: .semibold))
-            Text("\(store.clips.count)")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(palette.secondary)
-            Spacer(minLength: 4)
+        HStack(spacing: 2) {
             if controller.showingSettings {
-                Button("History") { controller.showingSettings = false }
-                    .accessibilityLabel("Back to history")
-            } else if controller.isExpanded {
-                Button("Collapse") { controller.collapse() }
-                    .accessibilityLabel("Collapse to recent clips")
+                IconButton(symbol: "chevron.left", label: "Back to history") {
+                    controller.showingSettings = false
+                }
+                Text("Settings").font(style.font(15, .semibold))
             } else {
-                Button("Expand") { controller.expand() }
-                    .accessibilityLabel("Expand to full history")
+                Text("Koppy").font(style.font(15, .semibold)).padding(.leading, 4)
             }
-            Button { controller.dismiss() } label: {
-                Image(systemName: "xmark")
+            Spacer(minLength: 4)
+            if !controller.showingSettings {
+                if !controller.isExpanded {
+                    IconButton(symbol: controller.favoritesOnly ? "star.fill" : "star",
+                               label: "Show favorites only", active: controller.favoritesOnly) {
+                        controller.toggleFavoritesOnly()
+                    }
+                }
+                if controller.isExpanded {
+                    IconButton(symbol: "arrow.down.right.and.arrow.up.left", label: "Collapse to recent clips") {
+                        controller.collapse()
+                    }
+                } else {
+                    IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Expand to full history") {
+                        controller.expand()
+                    }
+                }
             }
-            .help("Close Koppy")
-            .accessibilityLabel("Close Koppy")
+            IconButton(symbol: "xmark", label: "Close Koppy") { controller.dismiss() }
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 11)
-        .background(palette.row)
-        .overlay(alignment: .bottom) { Rectangle().fill(palette.border).frame(height: 1) }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(style.band)
+        .overlay(alignment: .bottom) { hairline }
+    }
+
+    private var hairline: some View {
+        Rectangle().fill(style.separator).frame(height: 0.5)
     }
 
     private func statusBanner(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "info.circle")
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(style.accent)
+                .accessibilityHidden(true)
             Text(text)
-                .font(.system(size: 12))
+                .font(style.font(12))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button { controller.statusText = nil } label: { Image(systemName: "xmark") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss status")
+            IconButton(symbol: "xmark", label: "Dismiss status") { controller.statusText = nil }
         }
-        .padding(10)
-        .background(palette.selected)
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous).fill(style.banner))
+        .overlay(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous)
+            .stroke(style.border, lineWidth: 0.5))
         .padding(.horizontal, 10)
-        .padding(.top, 9)
+        .padding(.top, 8)
+    }
+
+    // MARK: Search and filters
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(style.secondary)
+                .accessibilityHidden(true)
+            TextField("Search clips, or try type:link", text: $controller.searchText)
+                .textFieldStyle(.plain)
+                .font(style.font(13))
+                .focused($searchFocused)
+                .accessibilityLabel("Search clips")
+                .accessibilityHint("Supports type: and app: filters, for example type:link app:Safari")
+            if !controller.searchText.isEmpty {
+                IconButton(symbol: "xmark.circle.fill", label: "Clear search") { controller.searchText = "" }
+            } else if !searchFocused {
+                Keycap(glyph: "/", spoken: "Slash")
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .frame(height: 34)
+        .background(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous).fill(style.row))
+        .overlay(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous)
+            .stroke(searchFocused ? style.accent : style.border, lineWidth: searchFocused ? 1.5 : 0.5))
+    }
+
+    private var filtersActive: Bool {
+        !controller.searchText.isEmpty || !controller.kindFilter.isEmpty
+            || !controller.sourceFilter.isEmpty || controller.favoritesOnly
     }
 
     private var searchAndFilters: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(palette.secondary)
-                TextField("Search all clips", text: $controller.searchText)
-                    .textFieldStyle(.plain)
-                    .accessibilityLabel("Search all clips")
-                if !controller.searchText.isEmpty {
-                    Button { controller.searchText = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(palette.row)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
-
-            HStack {
-                Button { controller.toggleFavoritesOnly() } label: {
-                    Label("Favorites", systemImage: controller.favoritesOnly ? "star.fill" : "star")
-                }
-                .buttonStyle(.bordered)
-                .tint(controller.favoritesOnly ? palette.accent : palette.secondary)
-                .accessibilityValue(controller.favoritesOnly ? "On" : "Off")
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 8) {
-                Picker("Type", selection: $controller.kindFilter) {
-                    Text("All types").tag("")
-                    ForEach(ClipKind.allCases) { kind in
-                        Text(kind.label).tag(kind.rawValue)
+            searchField
+            HStack(spacing: 6) {
+                chip("All", selected: controller.kindFilter.isEmpty) { controller.kindFilter = "" }
+                ForEach(ClipKind.allCases) { kind in
+                    chip(kind.label, selected: controller.kindFilter == kind.rawValue) {
+                        controller.kindFilter = kind.rawValue
                     }
                 }
-                .labelsHidden()
-                .accessibilityLabel("Filter by type")
-                Picker("App", selection: $controller.sourceFilter) {
-                    Text("All apps").tag("")
+                Spacer(minLength: 0)
+                IconButton(symbol: controller.favoritesOnly ? "star.fill" : "star",
+                           label: "Show favorites only", active: controller.favoritesOnly) {
+                    controller.toggleFavoritesOnly()
+                }
+                Menu {
+                    Button("All apps") { controller.sourceFilter = "" }
+                    Divider()
                     ForEach(controller.sourceApps, id: \.self) { app in
-                        Text(app).tag(app)
+                        Button(app) { controller.sourceFilter = app }
                     }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(controller.sourceFilter.isEmpty ? style.secondary : style.accent)
+                        .frame(width: 26, height: 26)
                 }
-                .labelsHidden()
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(controller.sourceFilter.isEmpty ? "Filter by app" : "App: \(controller.sourceFilter)")
                 .accessibilityLabel("Filter by source app")
-                Spacer(minLength: 0)
-                if !controller.searchText.isEmpty || !controller.kindFilter.isEmpty
-                    || !controller.sourceFilter.isEmpty || controller.favoritesOnly {
-                    Button("Reset") {
+                .accessibilityValue(controller.sourceFilter.isEmpty ? "All apps" : controller.sourceFilter)
+                if filtersActive {
+                    IconButton(symbol: "arrow.counterclockwise", label: "Reset search and filters") {
                         controller.searchText = ""
                         controller.kindFilter = ""
                         controller.sourceFilter = ""
                         controller.favoritesOnly = false
                     }
-                    .buttonStyle(.borderless)
                 }
             }
-            .font(.system(size: 12))
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
     }
 
-    private var clipList: some View {
-        Group {
-            if controller.visibleClips.isEmpty {
-                VStack(spacing: 9) {
-                    Image(systemName: controller.isExpanded ? "line.3.horizontal.decrease.circle" : "clipboard")
-                        .font(.system(size: 29, weight: .light))
-                        .foregroundStyle(palette.secondary)
-                    Text(emptyTitle)
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(emptyMessage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(20)
-            } else {
+    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(style.font(12, .medium))
+                .foregroundStyle(selected ? style.onAccent : style.text)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(Capsule().fill(selected ? style.accent : style.row))
+                .overlay(Capsule().stroke(selected ? .clear : style.border, lineWidth: 0.5))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Clip list
+
+    @ViewBuilder
+    private func clipList(_ listing: Listing) -> some View {
+        if listing.isEmpty {
+            emptyState
+        } else {
+            ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(controller.visibleClips) { clip in
-                            clipRow(clip)
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(listing.sections) { section in
+                            Section {
+                                sectionBody(section, listing: listing)
+                            } header: {
+                                if controller.isExpanded { sectionHeader(section.title) }
+                            }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 6)
+                }
+                .onChange(of: controller.selectedClipID) { _, id in
+                    if let id { proxy.scrollTo(id) }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private func sectionBody(_ section: ClipSection, listing: Listing) -> some View {
+        if layout == .grid {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+                ForEach(section.clips) { clip in
+                    clipTile(clip, listing: listing)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 4)
+        } else {
+            LazyVStack(spacing: style.rowSpacing) {
+                ForEach(section.clips) { clip in
+                    clipRow(clip, listing: listing)
+                }
+            }
+            .padding(.horizontal, 8)
+        }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(style.font(11, .semibold))
+            .foregroundStyle(style.secondary)
+            .padding(.horizontal, 18)
+            .padding(.top, 8)
+            .padding(.bottom, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(style.solid ? style.solidSurface : style.tint)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 9) {
+            Image(systemName: controller.isExpanded ? "line.3.horizontal.decrease.circle" : "clipboard")
+                .font(.system(size: 29, weight: .light))
+                .foregroundStyle(style.secondary)
+                .accessibilityHidden(true)
+            Text(emptyTitle)
+                .font(style.font(14, .semibold))
+            Text(emptyMessage)
+                .font(style.font(12))
+                .foregroundStyle(style.secondary)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(20)
+        .accessibilityElement(children: .combine)
     }
 
     private var emptyTitle: String {
@@ -241,32 +384,65 @@ struct HistoryPanelView: View {
             : "Copy something in another app, then open Koppy again."
     }
 
-    private func clipRow(_ clip: ClipRecord) -> some View {
-        let selected = controller.selectedClip?.id == clip.id
+    // MARK: Row and tile
+
+    private func rowFill(_ id: UUID, selected: Bool) -> Color {
+        selected ? style.rowSelected : (hoveredID == id ? style.rowHover : style.row)
+    }
+
+    private func kindName(_ clip: ClipRecord) -> String {
+        if clip.isSensitive { return "private item" }
+        switch clip.kind {
+        case .text: return "text"
+        case .link: return "link"
+        case .image: return "image"
+        case .files: return "files"
+        }
+    }
+
+    private func accessibilityText(_ clip: ClipRecord, number: Int?) -> String {
+        let prefix = number.map { "Clip \($0), " } ?? ""
+        let body = clip.isSensitive ? "preview hidden" : clip.preview
+        return "\(prefix)\(kindName(clip)), \(body), from \(clip.sourceApp)"
+    }
+
+    private func numberSlot(_ number: Int?) -> some View {
+        Group {
+            if let number {
+                Keycap(glyph: "\(number)", spoken: "\(number)")
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: 19, height: 19)
+    }
+
+    private func favoriteButton(_ clip: ClipRecord) -> some View {
+        IconButton(symbol: clip.isFavorite ? "star.fill" : "star",
+                   label: clip.isFavorite ? "Remove from favorites" : "Add to favorites",
+                   active: clip.isFavorite) {
+            controller.toggleFavorite(clip)
+        }
+    }
+
+    private func clipRow(_ clip: ClipRecord, listing: Listing) -> some View {
+        let selected = listing.selected?.id == clip.id
+        let number = listing.numbers[clip.id]
         return HStack(spacing: 0) {
             Button {
                 controller.selectedClipID = clip.id
                 controller.paste(clip)
             } label: {
-                HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .center, spacing: 9) {
+                    numberSlot(number)
                     Image(systemName: symbol(for: clip))
-                        .font(.system(size: 15))
-                        .foregroundStyle(palette.accent)
-                        .frame(width: 24)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(clip.isSensitive ? "Private item" : clip.sourceApp)
-                                .font(.system(size: 12, weight: .semibold))
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(clip.createdAt, style: .relative)
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.secondary)
-                                .lineLimit(1)
-                        }
+                        .font(.system(size: 14))
+                        .foregroundStyle(style.iconColor(selected: selected))
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
                         if clip.kind == .image && !clip.isSensitive,
-                           let data = try? store.payload(for: clip),
-                           let image = NSImage(data: data) {
+                           let image = ThumbnailCache.image(for: clip, store: store) {
                             HStack(spacing: 8) {
                                 Image(nsImage: image)
                                     .resizable()
@@ -274,46 +450,98 @@ struct HistoryPanelView: View {
                                     .frame(width: 48, height: 34)
                                     .clipped()
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
-                                Text(clip.preview)
-                                    .lineLimit(1)
+                                Text(clip.preview).lineLimit(1)
                             }
+                            .font(style.clipFont(13))
                         } else {
-                            Text(clip.isSensitive ? "Preview hidden · copy without revealing" : clip.preview)
+                            Text(clip.isSensitive ? "Private item" : clip.preview)
+                                .font(style.clipFont(13))
                                 .lineLimit(controller.isExpanded ? 2 : 1)
                         }
+                        Text(clip.isSensitive ? "Preview hidden" : clip.sourceApp)
+                            .font(style.font(11))
+                            .foregroundStyle(style.secondary)
+                            .lineLimit(1)
                     }
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.text)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 10)
+                .padding(.leading, 10)
+                .padding(.vertical, style.rowPadding)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Paste \(clip.isSensitive ? "private item" : clip.preview) from \(clip.sourceApp)")
-            Button { controller.toggleFavorite(clip) } label: {
-                Image(systemName: clip.isFavorite ? "star.fill" : "star")
-                    .font(.system(size: 15))
-                    .foregroundStyle(clip.isFavorite ? palette.accent : palette.secondary)
-                    .frame(width: 30, height: 34)
-            }
-            .buttonStyle(.plain)
-            .padding(.trailing, 7)
-            .help(clip.isFavorite ? "Remove from favorites" : "Add to favorites")
-            .accessibilityLabel(clip.isFavorite ? "Remove from favorites" : "Add to favorites")
+            .accessibilityLabel(accessibilityText(clip, number: number))
+            .accessibilityHint("Pastes this clip")
+            favoriteButton(clip).padding(.horizontal, 4)
         }
-        .background(selected ? palette.selected : palette.row)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8)
-            .stroke(selected ? palette.accent.opacity(0.6) : .clear, lineWidth: 1))
-        .contextMenu {
-            Button("Copy only") { controller.copyOnly(clip) }
-            if !clip.isSensitive {
-                Button("Mark sensitive") { controller.markSensitive(clip) }
+        .background(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous)
+            .fill(rowFill(clip.id, selected: selected)))
+        .overlay(RoundedRectangle(cornerRadius: style.rowRadius, style: .continuous)
+            .stroke(selected ? style.accent.opacity(style.selectionStrokeOpacity) : .clear,
+                    lineWidth: style.selectionStroke))
+        .onHover { hoveredID = $0 ? clip.id : (hoveredID == clip.id ? nil : hoveredID) }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .modifier(ClipActions(controller: controller, clip: clip))
+        .id(clip.id)
+    }
+
+    private func clipTile(_ clip: ClipRecord, listing: Listing) -> some View {
+        let selected = listing.selected?.id == clip.id
+        let number = listing.numbers[clip.id]
+        let lines = controller.isExpanded ? 4 : 3
+        return Button {
+            controller.selectedClipID = clip.id
+            controller.paste(clip)
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 7) {
+                    if let number { Keycap(glyph: "\(number)", spoken: "\(number)") }
+                    Image(systemName: symbol(for: clip))
+                        .font(.system(size: 14))
+                        .foregroundStyle(style.iconColor(selected: selected))
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 22)
+                if clip.kind == .image && !clip.isSensitive,
+                   let image = ThumbnailCache.image(for: clip, store: store) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(height: 72)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: max(style.rowRadius - 4, 4), style: .continuous))
+                } else {
+                    Text(clip.isSensitive ? "Private item" : clip.preview)
+                        .font(style.clipFont(12))
+                        .lineLimit(lines)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                Spacer(minLength: 0)
+                Text(clip.isSensitive ? "Preview hidden" : clip.sourceApp)
+                    .font(style.font(11))
+                    .foregroundStyle(style.secondary)
+                    .lineLimit(1)
             }
-            Button("Delete", role: .destructive) { controller.requestDelete(clip) }
+            .padding(10)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: style.rowRadius + 2, style: .continuous)
+                .fill(rowFill(clip.id, selected: selected)))
+            .overlay(RoundedRectangle(cornerRadius: style.rowRadius + 2, style: .continuous)
+                .stroke(selected ? style.accent.opacity(style.selectionStrokeOpacity) : .clear,
+                        lineWidth: style.selectionStroke))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) { favoriteButton(clip).padding(5) }
+        .onHover { hoveredID = $0 ? clip.id : (hoveredID == clip.id ? nil : hoveredID) }
+        .accessibilityLabel(accessibilityText(clip, number: number))
+        .accessibilityHint("Pastes this clip")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .modifier(ClipActions(controller: controller, clip: clip))
+        .id(clip.id)
     }
 
     private func symbol(for clip: ClipRecord) -> String {
@@ -326,53 +554,66 @@ struct HistoryPanelView: View {
         }
     }
 
-    private var footer: some View {
-        HStack(spacing: 7) {
+    // MARK: Footer
+
+    private func footer(_ listing: Listing) -> some View {
+        HStack(spacing: 12) {
             if controller.isExpanded {
                 if controller.confirmingClear {
-                    Text("Clear recent history? Favorites stay saved.").font(.system(size: 11))
+                    Text("Clear recent history? Favorites stay saved.").font(style.font(11))
                     Spacer(minLength: 0)
                     Button("Cancel") { controller.confirmingClear = false }
                     Button("Clear recent", role: .destructive) { controller.clearHistory() }
                 } else {
                     Text("\(store.clips.count) saved")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.secondary)
+                        .font(style.font(11))
+                        .foregroundStyle(style.secondary)
                     Spacer(minLength: 0)
                     Button("Capture") { controller.captureScreenshot() }
                     Button("Clear recent") { controller.confirmingClear = true }
-                    Button("Settings") { controller.showingSettings = true }
+                    IconButton(symbol: "gearshape", label: "Settings") { controller.showingSettings = true }
                 }
             } else {
-                Text("\(controller.visibleClips.count) \(controller.favoritesOnly ? "favorites" : "recent")")
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.secondary)
+                KeyHint(glyph: "⏎", spoken: "Return", label: "Paste", showLabel: controller.showKeyLabels) {
+                    if let clip = listing.selected { controller.paste(clip) }
+                }
+                KeyHint(glyph: "⌥⏎", spoken: "Option Return", label: "Copy only", showLabel: controller.showKeyLabels) {
+                    if let clip = listing.selected { controller.copyOnly(clip) }
+                }
                 Spacer(minLength: 0)
-                Button { controller.toggleFavoritesOnly() } label: {
-                    Label("Favorites", systemImage: controller.favoritesOnly ? "star.fill" : "star")
+                KeyHint(glyph: "/", spoken: "Slash", label: "Search", showLabel: controller.showKeyLabels) {
+                    controller.searchVisible = true
+                    controller.searchFocusToken += 1
                 }
-                .foregroundStyle(controller.favoritesOnly ? palette.accent : palette.text)
-                .accessibilityValue(controller.favoritesOnly ? "On" : "Off")
-                Button("Copy only") {
-                    if let clip = controller.selectedClip { controller.copyOnly(clip) }
-                }
-                .disabled(controller.selectedClip == nil)
             }
         }
-        .font(.system(size: 11))
+        .font(style.font(11))
         .buttonStyle(.borderless)
-        .padding(.horizontal, 15)
-        .padding(.vertical, 10)
-        .background(palette.row)
-        .overlay(alignment: .top) { Rectangle().fill(palette.border).frame(height: 1) }
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+        .background(style.band)
+        .overlay(alignment: .top) { hairline }
     }
+
+    // MARK: Settings
 
     private var settings: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Group {
-                    Text("Preferences")
-                        .font(.system(size: 18, weight: .semibold))
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Appearance").font(style.font(14, .semibold))
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+                        ForEach(KoppyTheme.allCases) { option in themeCard(option) }
+                    }
+                    Text("System uses Frost in light mode and Smoke in dark mode.")
+                        .font(style.font(11))
+                        .foregroundStyle(style.secondary)
+                    layoutPicker("Compact layout", selection: $controller.compactLayout)
+                    layoutPicker("Expanded layout", selection: $controller.expandedLayout)
+                }
+                hairline
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Preferences").font(style.font(14, .semibold))
                     Toggle("Play sound when using a clip", isOn: $controller.soundEnabled)
                         .onChange(of: controller.soundEnabled) { _, _ in controller.saveSound() }
                     Toggle("Launch Koppy at login", isOn: Binding(
@@ -380,12 +621,12 @@ struct HistoryPanelView: View {
                         set: { controller.setLaunchAtLogin($0) }
                     ))
                     Text("Koppy runs without a menu bar icon. Open it with the global shortcut or from Finder.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.secondary)
+                        .font(style.font(12))
+                        .foregroundStyle(style.secondary)
                 }
-                Divider()
+                hairline
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("Global shortcut").font(.system(size: 14, weight: .semibold))
+                    Text("Global shortcut").font(style.font(14, .semibold))
                     Picker("Key", selection: $controller.shortcutKeyCode) {
                         ForEach(0..<letterKeyCodes.count, id: \.self) { index in
                             Text(letterKeyCodes[index].0).tag(letterKeyCodes[index].1)
@@ -401,25 +642,93 @@ struct HistoryPanelView: View {
                     }
                     Button("Save shortcut") { controller.saveShortcut() }
                     Text("Choose at least two modifier keys. Some shortcuts are reserved by macOS or other apps.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.secondary)
+                        .font(style.font(11))
+                        .foregroundStyle(style.secondary)
                 }
-                Divider()
+                hairline
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("Sensitive source apps").font(.system(size: 14, weight: .semibold))
+                    Text("Sensitive source apps").font(style.font(14, .semibold))
                     TextField("Bundle IDs, separated by commas", text: $controller.sensitiveApps)
                     Button("Save app list") { controller.saveSensitiveApps() }
                     Text("Matching clips are encrypted and shown without a preview. You can also mark any clip sensitive from its context menu. Unrecognized secrets may be saved as normal history.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.secondary)
+                        .font(style.font(11))
+                        .foregroundStyle(style.secondary)
                 }
-                Divider()
+                hairline
                 Button("Quit Koppy") { NSApp.terminate(nil) }
             }
-            .font(.system(size: 12))
-            .padding(18)
+            .font(style.font(12))
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func themeCard(_ option: KoppyTheme) -> some View {
+        let preview = KoppyStyle(theme: option, systemDark: scheme == .dark,
+                                 reduceTransparency: true, increaseContrast: false)
+        let chosen = controller.theme == option
+        return Button {
+            controller.theme = option
+            controller.saveAppearance()
+        } label: {
+            HStack(spacing: 8) {
+                Circle().fill(preview.accent).frame(width: 12, height: 12)
+                Text(option.displayName)
+                    .font(preview.font(12, .medium))
+                    .foregroundStyle(preview.text)
+                Spacer(minLength: 0)
+                if chosen {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(preview.accent)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 38)
+            .background(RoundedRectangle(cornerRadius: preview.rowRadius, style: .continuous).fill(preview.solidSurface))
+            .overlay(RoundedRectangle(cornerRadius: preview.rowRadius, style: .continuous)
+                .stroke(chosen ? style.accent : style.border, lineWidth: chosen ? 2 : 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(option.displayName) theme")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func layoutPicker(_ title: String, selection: Binding<ClipLayout>) -> some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 8)
+            Picker(title, selection: selection) {
+                ForEach(ClipLayout.allCases) { option in Text(option.displayName).tag(option) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 140)
+            .onChange(of: selection.wrappedValue) { _, _ in controller.saveAppearance() }
+        }
+    }
+}
+
+/// Context menu and VoiceOver custom actions for a clip, so every action is reachable
+/// without a pointer.
+private struct ClipActions: ViewModifier {
+    let controller: KoppyController
+    let clip: ClipRecord
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                Button("Copy only") { controller.copyOnly(clip) }
+                if !clip.isSensitive {
+                    Button("Mark sensitive") { controller.markSensitive(clip) }
+                }
+                Button("Delete", role: .destructive) { controller.requestDelete(clip) }
+            }
+            .accessibilityAction(named: "Copy only") { controller.copyOnly(clip) }
+            .accessibilityAction(named: clip.isFavorite ? "Remove from favorites" : "Add to favorites") {
+                controller.toggleFavorite(clip)
+            }
+            .accessibilityAction(named: "Delete") { controller.requestDelete(clip) }
     }
 }

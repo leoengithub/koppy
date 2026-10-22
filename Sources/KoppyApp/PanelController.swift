@@ -28,6 +28,8 @@ final class PanelController {
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = true
         window.contentView = NSHostingView(rootView: HistoryPanelView(controller: owner))
         // Koppy is usually not the active app, so hide when focus moves elsewhere.
         resignObserver = NotificationCenter.default.addObserver(
