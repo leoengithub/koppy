@@ -65,6 +65,15 @@ struct HistoryPanelView: View {
             .stroke(palette.border, lineWidth: 1))
         .padding(6)
         .frame(minWidth: 290, minHeight: 260)
+        .alert("Delete favorite?", isPresented: Binding(
+            get: { controller.favoritePendingDeletion != nil },
+            set: { if !$0 { controller.favoritePendingDeletion = nil } }
+        )) {
+            Button("Delete", role: .destructive) { controller.confirmDeleteFavorite() }
+            Button("Cancel", role: .cancel) { controller.favoritePendingDeletion = nil }
+        } message: {
+            Text("This removes the saved clip and its favorite permanently.")
+        }
     }
 
     private var header: some View {
@@ -137,6 +146,16 @@ struct HistoryPanelView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
 
+            HStack {
+                Button { controller.toggleFavoritesOnly() } label: {
+                    Label("Favorites", systemImage: controller.favoritesOnly ? "star.fill" : "star")
+                }
+                .buttonStyle(.bordered)
+                .tint(controller.favoritesOnly ? palette.accent : palette.secondary)
+                .accessibilityValue(controller.favoritesOnly ? "On" : "Off")
+                Spacer(minLength: 0)
+            }
+
             HStack(spacing: 8) {
                 Picker("Type", selection: $controller.kindFilter) {
                     Text("All types").tag("")
@@ -155,11 +174,13 @@ struct HistoryPanelView: View {
                 .labelsHidden()
                 .accessibilityLabel("Filter by source app")
                 Spacer(minLength: 0)
-                if !controller.searchText.isEmpty || !controller.kindFilter.isEmpty || !controller.sourceFilter.isEmpty {
+                if !controller.searchText.isEmpty || !controller.kindFilter.isEmpty
+                    || !controller.sourceFilter.isEmpty || controller.favoritesOnly {
                     Button("Reset") {
                         controller.searchText = ""
                         controller.kindFilter = ""
                         controller.sourceFilter = ""
+                        controller.favoritesOnly = false
                     }
                     .buttonStyle(.borderless)
                 }
@@ -178,11 +199,9 @@ struct HistoryPanelView: View {
                     Image(systemName: controller.isExpanded ? "line.3.horizontal.decrease.circle" : "clipboard")
                         .font(.system(size: 29, weight: .light))
                         .foregroundStyle(palette.secondary)
-                    Text(controller.isExpanded && !store.clips.isEmpty ? "No matching clips" : "Your history starts here")
+                    Text(emptyTitle)
                         .font(.system(size: 14, weight: .semibold))
-                    Text(controller.isExpanded && !store.clips.isEmpty
-                         ? "Try a different search or reset the filters."
-                         : "Copy something in another app, then open Koppy again.")
+                    Text(emptyMessage)
                         .font(.system(size: 12))
                         .foregroundStyle(palette.secondary)
                         .multilineTextAlignment(.center)
@@ -202,6 +221,24 @@ struct HistoryPanelView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var emptyTitle: String {
+        if controller.favoritesOnly {
+            return store.clips.contains(where: \.isFavorite) ? "No matching favorites" : "No favorites yet"
+        }
+        return controller.isExpanded && !store.clips.isEmpty ? "No matching clips" : "Your history starts here"
+    }
+
+    private var emptyMessage: String {
+        if controller.favoritesOnly {
+            return store.clips.contains(where: \.isFavorite)
+                ? "Try a different search or reset the filters."
+                : "Star a clip to save it here."
+        }
+        return controller.isExpanded && !store.clips.isEmpty
+            ? "Try a different search or reset the filters."
+            : "Copy something in another app, then open Koppy again."
     }
 
     private func clipRow(_ clip: ClipRecord) -> some View {
@@ -255,6 +292,16 @@ struct HistoryPanelView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Paste \(clip.isSensitive ? "private item" : clip.preview) from \(clip.sourceApp)")
+            Button { controller.toggleFavorite(clip) } label: {
+                Image(systemName: clip.isFavorite ? "star.fill" : "star")
+                    .font(.system(size: 15))
+                    .foregroundStyle(clip.isFavorite ? palette.accent : palette.secondary)
+                    .frame(width: 30, height: 34)
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 7)
+            .help(clip.isFavorite ? "Remove from favorites" : "Add to favorites")
+            .accessibilityLabel(clip.isFavorite ? "Remove from favorites" : "Add to favorites")
         }
         .background(selected ? palette.selected : palette.row)
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -265,7 +312,7 @@ struct HistoryPanelView: View {
             if !clip.isSensitive {
                 Button("Mark sensitive") { controller.markSensitive(clip) }
             }
-            Button("Delete", role: .destructive) { controller.delete(clip) }
+            Button("Delete", role: .destructive) { controller.requestDelete(clip) }
         }
     }
 
@@ -283,24 +330,29 @@ struct HistoryPanelView: View {
         HStack(spacing: 7) {
             if controller.isExpanded {
                 if controller.confirmingClear {
-                    Text("Clear all history?").font(.system(size: 11))
+                    Text("Clear recent history? Favorites stay saved.").font(.system(size: 11))
                     Spacer(minLength: 0)
                     Button("Cancel") { controller.confirmingClear = false }
-                    Button("Clear all", role: .destructive) { controller.clearHistory() }
+                    Button("Clear recent", role: .destructive) { controller.clearHistory() }
                 } else {
                     Text("\(store.clips.count) saved")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.secondary)
                     Spacer(minLength: 0)
                     Button("Capture") { controller.captureScreenshot() }
-                    Button("Clear") { controller.confirmingClear = true }
+                    Button("Clear recent") { controller.confirmingClear = true }
                     Button("Settings") { controller.showingSettings = true }
                 }
             } else {
-                Text("\(min(store.clips.count, 6)) recent")
+                Text("\(controller.visibleClips.count) \(controller.favoritesOnly ? "favorites" : "recent")")
                     .font(.system(size: 11))
                     .foregroundStyle(palette.secondary)
                 Spacer(minLength: 0)
+                Button { controller.toggleFavoritesOnly() } label: {
+                    Label("Favorites", systemImage: controller.favoritesOnly ? "star.fill" : "star")
+                }
+                .foregroundStyle(controller.favoritesOnly ? palette.accent : palette.text)
+                .accessibilityValue(controller.favoritesOnly ? "On" : "Off")
                 Button("Copy only") {
                     if let clip = controller.selectedClip { controller.copyOnly(clip) }
                 }

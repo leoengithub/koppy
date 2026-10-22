@@ -10,7 +10,8 @@ public final class HistoryStore: ObservableObject {
     private let payloadDirectory: URL
     private let indexURL: URL
     private let keyProvider: () throws -> SymmetricKey
-    private let maxCount = 500
+    private let maxRecentCount = 500
+    private let maxFavoriteCount = 50
 
     public init(directory: URL? = nil,
                 keyProvider: @escaping () throws -> SymmetricKey = LocalSecretKey.loadOrCreate) {
@@ -32,7 +33,8 @@ public final class HistoryStore: ObservableObject {
                 let data = try Data(contentsOf: indexURL)
                 let records = try JSONDecoder().decode([ClipRecord].self, from: data)
                 let names = records.map(\.payloadFile)
-                guard records.count <= maxCount,
+                guard records.filter(\.isFavorite).count <= maxFavoriteCount,
+                      records.filter({ !$0.isFavorite }).count <= maxRecentCount,
                       Set(names).count == names.count,
                       names.allSatisfy(Self.isValidPayloadName) else {
                     throw KoppyStorageError.invalidIndex
@@ -66,14 +68,14 @@ public final class HistoryStore: ObservableObject {
                                 sourceBundleID: draft.sourceBundleID,
                                 preview: sensitive ? "Private item" : draft.preview,
                                 contentHash: hash, payloadFile: fileName,
-                                isSensitive: sensitive)
+                                isSensitive: sensitive,
+                                isFavorite: previous?.isFavorite ?? false)
         var updated = clips.filter { $0.id != previous?.id }
         updated.insert(record, at: 0)
-        let removed = Array(updated.dropFirst(maxCount))
-        updated = Array(updated.prefix(maxCount))
+        let (kept, removed) = retainWithinLimits(updated)
         do {
-            try persist(updated)
-            clips = updated
+            try persist(kept)
+            clips = kept
             for old in [previous].compactMap({ $0 }) + removed {
                 try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(old.payloadFile))
             }
@@ -127,25 +129,66 @@ public final class HistoryStore: ObservableObject {
         try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(clip.payloadFile))
     }
 
-    public func clear() throws {
+    public func setFavorite(_ clip: ClipRecord, to isFavorite: Bool) throws {
         try checkWritable()
-        let previous = clips
-        try persist([])
-        clips = []
-        for clip in previous {
+        guard let index = clips.firstIndex(where: { $0.id == clip.id }),
+              clips[index].isFavorite != isFavorite else { return }
+        if isFavorite && clips.filter(\.isFavorite).count >= maxFavoriteCount {
+            throw KoppyStorageError.favoriteLimitReached
+        }
+        var updated = clips
+        updated[index].isFavorite = isFavorite
+        if !isFavorite {
+            let unstarred = updated.remove(at: index)
+            updated.insert(unstarred, at: 0)
+        }
+        let (kept, removed) = retainWithinLimits(updated)
+        try persist(kept)
+        clips = kept
+        for old in removed {
+            try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(old.payloadFile))
+        }
+    }
+
+    public func clearUnfavorited() throws {
+        try checkWritable()
+        let favorites = clips.filter(\.isFavorite)
+        let removed = clips.filter { !$0.isFavorite }
+        try persist(favorites)
+        clips = favorites
+        for clip in removed {
             try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(clip.payloadFile))
         }
     }
 
-    public func search(_ query: String, kind: ClipKind? = nil, source: String? = nil) -> [ClipRecord] {
+    public func search(_ query: String, kind: ClipKind? = nil, source: String? = nil,
+                       favoritesOnly: Bool = false) -> [ClipRecord] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return clips.filter { clip in
+            if favoritesOnly && !clip.isFavorite { return false }
             if let kind, clip.kind != kind { return false }
             if let source, clip.sourceApp != source { return false }
             if text.isEmpty { return true }
             return clip.sourceApp.localizedCaseInsensitiveContains(text)
                 || (!clip.isSensitive && clip.preview.localizedCaseInsensitiveContains(text))
         }
+    }
+
+    private func retainWithinLimits(_ records: [ClipRecord]) -> (kept: [ClipRecord], removed: [ClipRecord]) {
+        var recentCount = 0
+        var kept: [ClipRecord] = []
+        var removed: [ClipRecord] = []
+        for clip in records {
+            if clip.isFavorite {
+                kept.append(clip)
+            } else if recentCount < maxRecentCount {
+                kept.append(clip)
+                recentCount += 1
+            } else {
+                removed.append(clip)
+            }
+        }
+        return (kept, removed)
     }
 
     private func checkWritable() throws {

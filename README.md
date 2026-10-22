@@ -4,7 +4,9 @@ Koppy is a local clipboard history app for Apple Silicon Macs running macOS 15.5
 
 ## Open the app
 
-Open `dist/Koppy.app` in Finder. Koppy shows a small panel near the pointer and keeps running after you close that panel. Press **Control–Option–V** to open it again. Click **Expand** to browse all saved clips, search, filter by type or source app, capture a region screenshot, clear history, or open Settings. Settings has **Quit Koppy**.
+Open `dist/Koppy.app` in Finder. Koppy shows a small panel near the pointer and keeps running after you close that panel. Press **Control–Option–V** to open it again. Click **Expand** to browse all saved clips, search, filter by type or source app, capture a region screenshot, clear recent history, or open Settings. Settings has **Quit Koppy**.
+
+Click a clip's star to save it as a favorite without pasting. The **Favorites** button in the compact panel shows the six newest favorites; expand the panel to browse all favorites and combine that filter with search, type, and app filters. Koppy keeps up to 50 favorites across restarts and when you clear recent history. The ordinary history limit remains 500 clips. At the favorite limit, remove a star before saving another. Deleting a favorite asks for confirmation.
 
 Selecting a clip copies it and asks macOS to paste into the app you were using. Grant Koppy **Accessibility** access in System Settings → Privacy & Security → Accessibility for automatic paste. If permission or the target app prevents paste, Koppy leaves the item on the clipboard and explains how to paste manually. Use the row context menu or compact panel's **Copy only** action when you do not want automatic paste.
 
@@ -27,6 +29,6 @@ swift run --disable-automatic-resolution KoppyCoreChecks
 ./scripts/build-app.sh
 ```
 
-The checks cover encrypted storage, masked search, reload, deduplication, clearing, and refusing a damaged or unsafe history index. The app bundle is written to `dist/Koppy.app`. The icon is included in `Resources/Koppy.icns`; `scripts/create-icon.py` regenerates it if the locally installed Pillow and `iconutil` are available.
+The checks cover encrypted storage, masked search, reload, deduplication, favorites, retention, clearing, migration of existing history, and refusing a damaged or unsafe history index. The app bundle is written to `dist/Koppy.app`. The icon is included in `Resources/Koppy.icns`; `scripts/create-icon.py` regenerates it if the locally installed Pillow and `iconutil` are available.
 
 Swift Package Manager keeps intermediate compiler output in `.build`, which is substantially larger than the final app. Do not delete `.build` while a build is running.

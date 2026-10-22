@@ -14,9 +14,11 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var searchText = ""
     @Published var kindFilter = ""
     @Published var sourceFilter = ""
+    @Published var favoritesOnly = false
     @Published var selectedClipID: UUID?
     @Published var statusText: String?
     @Published var confirmingClear = false
+    @Published var favoritePendingDeletion: ClipRecord?
     @Published var soundEnabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true
     @Published var sensitiveApps = UserDefaults.standard.string(forKey: "sensitiveApps") ?? ""
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -75,9 +77,10 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         if isExpanded {
             return store.search(searchText,
                                 kind: ClipKind(rawValue: kindFilter),
-                                source: sourceFilter.isEmpty ? nil : sourceFilter)
+                                source: sourceFilter.isEmpty ? nil : sourceFilter,
+                                favoritesOnly: favoritesOnly)
         }
-        return Array(store.clips.prefix(6))
+        return Array(store.clips.filter { !favoritesOnly || $0.isFavorite }.prefix(6))
     }
 
     var sourceApps: [String] {
@@ -99,21 +102,27 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     func openCompact() {
         isExpanded = false
         showingSettings = false
-        selectedClipID = store.clips.first?.id
+        selectedClipID = visibleClips.first?.id
         panel?.showCompact()
     }
 
     func expand() {
         isExpanded = true
         showingSettings = false
+        selectedClipID = visibleClips.first?.id
         panel?.expand()
     }
 
     func collapse() {
         isExpanded = false
         showingSettings = false
-        selectedClipID = store.clips.first?.id
+        selectedClipID = visibleClips.first?.id
         panel?.collapse()
+    }
+
+    func toggleFavoritesOnly() {
+        favoritesOnly.toggle()
+        selectedClipID = visibleClips.first?.id
     }
 
     func dismiss() { panel?.hide() }
@@ -215,6 +224,26 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         catch { statusText = error.localizedDescription }
     }
 
+    func toggleFavorite(_ clip: ClipRecord) {
+        do {
+            try store.setFavorite(clip, to: !clip.isFavorite)
+            if !visibleClips.contains(where: { $0.id == selectedClipID }) {
+                selectedClipID = visibleClips.first?.id
+            }
+        } catch { statusText = error.localizedDescription }
+    }
+
+    func requestDelete(_ clip: ClipRecord) {
+        if clip.isFavorite { favoritePendingDeletion = clip }
+        else { delete(clip) }
+    }
+
+    func confirmDeleteFavorite() {
+        guard let clip = favoritePendingDeletion else { return }
+        favoritePendingDeletion = nil
+        delete(clip)
+    }
+
     func delete(_ clip: ClipRecord) {
         do { try store.delete(clip); selectedClipID = visibleClips.first?.id }
         catch { statusText = error.localizedDescription }
@@ -222,10 +251,10 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
 
     func clearHistory() {
         do {
-            try store.clear()
-            selectedClipID = nil
+            try store.clearUnfavorited()
+            selectedClipID = visibleClips.first?.id
             confirmingClear = false
-            statusText = "History cleared."
+            statusText = "Recent history cleared. Favorites kept."
         } catch { statusText = error.localizedDescription }
     }
 
