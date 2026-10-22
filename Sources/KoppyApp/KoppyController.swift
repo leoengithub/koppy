@@ -28,6 +28,8 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var theme = KoppyTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .system
     @Published var compactLayout = ClipLayout(rawValue: UserDefaults.standard.string(forKey: "compactLayout") ?? "") ?? .list
     @Published var expandedLayout = ClipLayout(rawValue: UserDefaults.standard.string(forKey: "expandedLayout") ?? "") ?? .list
+    /// 0 = most opaque wash, 1 = most see-through. Ignored under Reduce Transparency.
+    @Published var transparency = UserDefaults.standard.object(forKey: "transparency") as? Double ?? 0.65
     @Published var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     @Published var increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
 
@@ -456,6 +458,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         defaults.set(theme.rawValue, forKey: "theme")
         defaults.set(compactLayout.rawValue, forKey: "compactLayout")
         defaults.set(expandedLayout.rawValue, forKey: "expandedLayout")
+        defaults.set(transparency, forKey: "transparency")
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
