@@ -67,6 +67,6 @@ swift run --disable-automatic-resolution KoppyCoreChecks
 ./scripts/build-app.sh
 ```
 
-The checks cover encrypted storage, masked search, search syntax, day sections, quick-pick numbering, layered Esc, arrow navigation, delete undo, reload, deduplication, favorites, retention, clearing, migration of existing history, and refusing a damaged or unsafe history index. The app bundle is written to `dist/Koppy.app`. The icon is included in `Resources/Koppy.icns`; `scripts/create-icon.py` regenerates it if the locally installed Pillow and `iconutil` are available.
+The checks cover encrypted storage, masked search, search syntax, day sections, quick-pick numbering, layered Esc, arrow navigation, delete undo, reload, deduplication, favorites, retention, clearing, migration of existing history, and refusing a damaged or unsafe history index. The app bundle is written to `dist/Koppy.app`. The icon is included in `Resources/Koppy.icns`. `scripts/create-icon.py` regenerates it, plus `Resources/Assets/` (1024 px icon, monochrome template glyph, README banner), if the locally installed Pillow and `iconutil` are available. Colors come from the Smoke theme.
 
 Swift Package Manager keeps intermediate compiler output in `.build`, which is substantially larger than the final app. Do not delete `.build` while a build is running.
