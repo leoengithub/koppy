@@ -35,24 +35,27 @@ public struct ClipSection: Identifiable, Equatable {
             let day = calendar.startOfDay(for: clip.createdAt)
             let age = calendar.dateComponents([.day], from: day, to: startOfToday).day ?? 0
             let id: String
-            let title: String
+            var title: () -> String
             if age <= 0 {
-                (id, title) = ("today", "Today")
+                (id, title) = ("today", { "Today" })
             } else if age == 1 {
-                (id, title) = ("yesterday", "Yesterday")
+                (id, title) = ("yesterday", { "Yesterday" })
             } else if calendar.isDate(clip.createdAt, equalTo: now, toGranularity: .weekOfYear) {
-                (id, title) = ("week", "Earlier this week")
+                (id, title) = ("week", { "Earlier this week" })
             } else {
                 let parts = calendar.dateComponents([.year, .month, .day], from: day)
                 id = String(format: "day-%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-                let sameYear = calendar.isDate(day, equalTo: now, toGranularity: .year)
-                formatter.setLocalizedDateFormatFromTemplate(sameYear ? "EEEMMMd" : "yMMMd")
-                title = formatter.string(from: day)
+                title = {
+                    let sameYear = calendar.isDate(day, equalTo: now, toGranularity: .year)
+                    formatter.setLocalizedDateFormatFromTemplate(sameYear ? "EEEMMMd" : "yMMMd")
+                    return formatter.string(from: day)
+                }
             }
             if sections.last?.id == id {
                 sections[sections.count - 1].clips.append(clip)
             } else {
-                sections.append(ClipSection(id: id, title: title, clips: [clip]))
+                // The heading is only formatted when a section starts.
+                sections.append(ClipSection(id: id, title: title(), clips: [clip]))
             }
         }
         return sections

@@ -365,7 +365,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     /// Soft delete: the clip leaves history now but can be restored for `undoWindow` seconds.
     func delete(_ clip: ClipRecord) {
         do {
-            let deleted = try store.softDelete(clip)
+            guard let deleted = try store.softDelete(clip) else { return }
             pendingDeletions.append(deleted)
             selectedClipID = visibleClips.first?.id
             offerUndo()
@@ -395,7 +395,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func finalizeDeletion(_ deleted: HistoryStore.DeletedClip) {
-        guard let index = pendingDeletions.firstIndex(where: { $0.clip.id == deleted.clip.id }) else { return }
+        guard let index = pendingDeletions.firstIndex(where: { $0.token == deleted.token }) else { return }
         pendingDeletions.remove(at: index)
         store.purge(deleted)
         if pendingDeletions.isEmpty, statusAction != nil { statusText = nil }
@@ -404,6 +404,9 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     func clearHistory() {
         do {
             try store.clearUnfavorited()
+            // Cleared means gone: nothing may be undone afterwards.
+            for deleted in pendingDeletions { store.purge(deleted) }
+            pendingDeletions.removeAll()
             selectedClipID = visibleClips.first?.id
             confirmingClear = false
             statusText = "Recent history cleared. Favorites kept."
@@ -547,6 +550,20 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         let editor = window.firstResponder as? NSText
         let searchFocused = editor != nil
         let key = event.charactersIgnoringModifiers ?? ""
+
+        // A held key must not repeat an action (delete, paste, copy, expand). Arrow keys and
+        // typing inside the search field still repeat.
+        if event.isARepeat {
+            switch event.keyCode {
+            case 123, 124, 125, 126: break
+            case 51, 117: if !searchFocused { return true }
+            case 36, 76, 48: return true
+            default:
+                let isDigit = Int(key).map { (1...9).contains($0) } ?? false
+                if isDigit && (command || !searchFocused) { return true }
+                if command && key == "c" { return true }
+            }
+        }
 
         if showingSettings {
             guard event.keyCode == 53 else { return false }

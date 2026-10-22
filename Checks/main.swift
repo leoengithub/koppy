@@ -310,7 +310,8 @@ func checkSoftDeleteUndo() throws {
     let payloads = directory.appendingPathComponent("clips")
     for name in ["one", "two", "three"] { try store.add(draft(name)) }
     let middle = store.clips[1]
-    let deleted = try store.softDelete(middle)
+    guard let deleted = try store.softDelete(middle) else { throw CheckFailure.failed("soft delete returned nothing") }
+    try check(try store.softDelete(middle) == nil, "soft delete of an absent clip returned a stale deletion")
     try check(store.clips.map(\.preview) == ["three", "one"], "soft delete kept the clip visible")
     try check(FileManager.default.fileExists(atPath: payloads.appendingPathComponent(middle.payloadFile).path),
               "soft delete removed the payload too early")
@@ -321,13 +322,20 @@ func checkSoftDeleteUndo() throws {
     try check(store.clips.map(\.preview) == ["three", "two", "one"], "restore did not return to the original position")
     try check(String(decoding: store.payload(for: store.clips[1]), as: UTF8.self) == "two", "restored payload changed")
 
-    let again = try store.softDelete(store.clips[1])
+    try check(try store.restore(deleted), "second restore of a present clip should be a no-op success")
+    try check(FileManager.default.fileExists(atPath: payloads.appendingPathComponent(middle.payloadFile).path)
+              && store.clips.count == 3, "repeated restore removed a payload in use or changed history")
+
+    guard let again = try store.softDelete(store.clips[1]) else { throw CheckFailure.failed("second delete missing") }
+    try check(again.token != deleted.token, "deletions of the same clip share a token")
     store.purge(again)
+    try check(try store.restore(again) == false && store.clips.count == 2,
+              "a purged deletion was restored")
     try check(!FileManager.default.fileExists(atPath: payloads.appendingPathComponent(again.clip.payloadFile).path),
               "purge kept the payload")
 
     // A crash during the undo window leaves an orphan payload; the next launch removes it.
-    let crashed = try store.softDelete(store.clips[0])
+    guard let crashed = try store.softDelete(store.clips[0]) else { throw CheckFailure.failed("crash fixture missing") }
     let orphan = payloads.appendingPathComponent(crashed.clip.payloadFile)
     try check(FileManager.default.fileExists(atPath: orphan.path), "orphan fixture missing")
     _ = HistoryStore(directory: directory, keyProvider: { SymmetricKey(data: Data(repeating: 0x53, count: 32)) })
@@ -338,7 +346,7 @@ func checkRestoreEdgeCases() throws {
     let (store, directory) = makeStore()
     defer { try? FileManager.default.removeItem(at: directory) }
     try store.add(draft("dup"))
-    let deleted = try store.softDelete(store.clips[0])
+    guard let deleted = try store.softDelete(store.clips[0]) else { throw CheckFailure.failed("dup fixture missing") }
     try store.add(draft("dup"))
     try check(try store.restore(deleted) == false, "restore duplicated existing content")
     try check(store.clips.count == 1, "duplicate restore changed history")
@@ -346,7 +354,7 @@ func checkRestoreEdgeCases() throws {
     try store.clearUnfavorited()
     try store.add(draft("star"))
     try store.setFavorite(store.clips[0], to: true)
-    let favorite = try store.softDelete(store.clips[0])
+    guard let favorite = try store.softDelete(store.clips[0]) else { throw CheckFailure.failed("favorite fixture missing") }
     for index in 0..<50 {
         try store.add(draft("fav-\(index)"))
         try store.setFavorite(store.clips[0], to: true)
