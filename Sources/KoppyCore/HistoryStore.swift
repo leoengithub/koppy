@@ -40,6 +40,7 @@ public final class HistoryStore: ObservableObject {
                     throw KoppyStorageError.invalidIndex
                 }
                 self.clips = records
+                sweepOrphanPayloads()
             }
         } catch {
             self.loadError = error.localizedDescription
@@ -161,16 +162,80 @@ public final class HistoryStore: ObservableObject {
         }
     }
 
+    /// A clip removed from history whose payload is kept until `purge`, so it can be restored.
+    public struct DeletedClip {
+        /// Unique per deletion, so timers and undo never act on a different deletion of the same clip.
+        public let token = UUID()
+        public let clip: ClipRecord
+        fileprivate let index: Int
+    }
+
+    /// Removes a clip from history but keeps its payload file for `restore`.
+    /// Call `purge` once the undo window has passed.
+    /// Returns nil when the clip is no longer in history (nothing was removed).
+    public func softDelete(_ clip: ClipRecord) throws -> DeletedClip? {
+        try checkWritable()
+        guard let index = clips.firstIndex(where: { $0.id == clip.id }) else { return nil }
+        var updated = clips
+        let removed = updated.remove(at: index)
+        try persist(updated)
+        clips = updated
+        return DeletedClip(clip: removed, index: index)
+    }
+
+    /// Puts a soft-deleted clip back where it was. Returns false when a newer copy of the
+    /// same content already exists (the restored payload is discarded instead).
+    @discardableResult
+    public func restore(_ deleted: DeletedClip) throws -> Bool {
+        try checkWritable()
+        var record = deleted.clip
+        // Already back in history (stale or repeated restore): its payload is in use, keep it.
+        if clips.contains(where: { $0.id == record.id }) { return true }
+        // Purged (or lost) payload: restoring would create an unpasteable entry.
+        guard FileManager.default.fileExists(
+            atPath: payloadDirectory.appendingPathComponent(record.payloadFile).path) else { return false }
+        if clips.contains(where: { $0.kind == record.kind && $0.contentHash == record.contentHash }) {
+            try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(record.payloadFile))
+            return false
+        }
+        if record.isFavorite && clips.filter(\.isFavorite).count >= maxFavoriteCount {
+            record.isFavorite = false
+        }
+        var updated = clips
+        updated.insert(record, at: min(deleted.index, updated.count))
+        let (kept, removed) = retainWithinLimits(updated)
+        try persist(kept)
+        clips = kept
+        for old in removed {
+            try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(old.payloadFile))
+        }
+        return kept.contains(where: { $0.id == record.id })
+    }
+
+    /// Permanently removes the payload of a soft-deleted clip.
+    public func purge(_ deleted: DeletedClip) {
+        guard !clips.contains(where: { $0.id == deleted.clip.id }) else { return }
+        try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(deleted.clip.payloadFile))
+    }
+
     public func search(_ query: String, kind: ClipKind? = nil, source: String? = nil,
                        favoritesOnly: Bool = false) -> [ClipRecord] {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = SearchQuery(query)
         return clips.filter { clip in
             if favoritesOnly && !clip.isFavorite { return false }
             if let kind, clip.kind != kind { return false }
             if let source, clip.sourceApp != source { return false }
-            if text.isEmpty { return true }
-            return clip.sourceApp.localizedCaseInsensitiveContains(text)
-                || (!clip.isSensitive && clip.preview.localizedCaseInsensitiveContains(text))
+            return parsed.matches(clip)
+        }
+    }
+
+    /// Removes payload files no index entry points to (left by a crash during an undo window).
+    private func sweepOrphanPayloads() {
+        guard loadError == nil,
+              let files = try? FileManager.default.contentsOfDirectory(atPath: payloadDirectory.path) else { return }
+        let referenced = Set(clips.map(\.payloadFile))
+        for file in files where Self.isValidPayloadName(file) && !referenced.contains(file) {
+            try? FileManager.default.removeItem(at: payloadDirectory.appendingPathComponent(file))
         }
     }
 

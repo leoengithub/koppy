@@ -11,17 +11,35 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
 
     @Published var isExpanded = false
     @Published var showingSettings = false
-    @Published var searchText = ""
-    @Published var kindFilter = ""
-    @Published var sourceFilter = ""
+    @Published var searchText = "" { didSet { if searchText != oldValue { selectedClipID = visibleClips.first?.id } } }
+    @Published var kindFilter = "" { didSet { if kindFilter != oldValue { selectedClipID = visibleClips.first?.id } } }
+    @Published var sourceFilter = "" { didSet { if sourceFilter != oldValue { selectedClipID = visibleClips.first?.id } } }
     @Published var favoritesOnly = false
     @Published var selectedClipID: UUID?
-    @Published var statusText: String?
+    @Published var statusText: String? { didSet { if !keepingStatusAction { statusAction = nil } } }
+    /// Optional button shown with `statusText` (e.g. Undo after a delete).
+    @Published private(set) var statusAction: StatusAction?
     @Published var confirmingClear = false
     @Published var favoritePendingDeletion: ClipRecord?
     @Published var soundEnabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true
     @Published var sensitiveApps = UserDefaults.standard.string(forKey: "sensitiveApps") ?? ""
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
+
+    @Published var theme = KoppyTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .system
+    @Published var compactLayout = ClipLayout(rawValue: UserDefaults.standard.string(forKey: "compactLayout") ?? "") ?? .list
+    @Published var expandedLayout = ClipLayout(rawValue: UserDefaults.standard.string(forKey: "expandedLayout") ?? "") ?? .list
+    @Published var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    @Published var increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+
+    /// Compact search field is hidden until revealed; the expanded panel always shows it.
+    @Published var searchVisible = false
+    /// Bumped to ask the view to focus the search field.
+    @Published var searchFocusToken = 0
+    /// Bumped when the controller resigns search focus (Esc, Return paste).
+    @Published var searchBlurToken = 0
+    /// Number of tile columns in the active grid; set by the view for 2D arrow navigation.
+    @Published var gridColumns = 1
+    @Published private(set) var pasteCount = UserDefaults.standard.integer(forKey: "pasteCount")
 
     @Published var shortcutKeyCode = UInt32(UserDefaults.standard.object(forKey: "shortcutKeyCode") as? Int ?? 9)
     @Published var shortcutControl = UserDefaults.standard.object(forKey: "shortcutControl") as? Bool ?? true
@@ -33,9 +51,13 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     private var monitor: ClipboardMonitor?
     private var hotKey: HotKeyController?
     private var appActivationObserver: NSObjectProtocol?
+    private var accessibilityObserver: NSObjectProtocol?
     private var keyMonitor: Any?
     private var lastExternalApp: NSRunningApplication?
     private var pendingSensitiveClipboardCount: Int?
+    private var keepingStatusAction = false
+    private var pendingDeletions: [HistoryStore.DeletedClip] = []
+    static let undoWindow: TimeInterval = 6
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -50,6 +72,12 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
             guard let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
             DispatchQueue.main.async { self?.lastExternalApp = app }
+        }
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAccessibilityOptions() }
         }
         panel = PanelController(owner: self)
         monitor = ClipboardMonitor(store: store) { [weak self] error in
@@ -70,18 +98,58 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         if let appActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appActivationObserver)
         }
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+        }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        for deleted in pendingDeletions { store.purge(deleted) }
+        pendingDeletions.removeAll()
     }
 
-    var visibleClips: [ClipRecord] {
-        if isExpanded {
-            return store.search(searchText,
-                                kind: ClipKind(rawValue: kindFilter),
-                                source: sourceFilter.isEmpty ? nil : sourceFilter,
-                                favoritesOnly: favoritesOnly)
-        }
-        return Array(store.clips.filter { !favoritesOnly || $0.isFavorite }.prefix(6))
+    private func refreshAccessibilityOptions() {
+        reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     }
+
+    static let compactLimit = QuickPick.maxRows
+
+    /// Clips matching the current search and filters, grouped by day (expanded view).
+    /// In the compact panel everything is one "Recent" section.
+    var sections: [ClipSection] {
+        if isExpanded {
+            let matches = store.search(searchText,
+                                       kind: ClipKind(rawValue: kindFilter),
+                                       source: sourceFilter.isEmpty ? nil : sourceFilter,
+                                       favoritesOnly: favoritesOnly)
+            return ClipSection.group(matches, now: now())
+        }
+        // The compact field filters by text only; type/app chips belong to the expanded panel.
+        let recent = Array(store.search(searchText, favoritesOnly: favoritesOnly).prefix(Self.compactLimit))
+        return recent.isEmpty ? [] : [ClipSection(id: "recent", title: "Recent", clips: recent)]
+    }
+
+    /// The search text parsed for `type:` / `app:` hint chips.
+    var parsedSearch: SearchQuery { SearchQuery(searchText) }
+
+    func removeSearchChip(_ chip: SearchChip) {
+        searchText = parsedSearch.removing(chip)
+    }
+
+    /// Rows in on-screen order.
+    var visibleClips: [ClipRecord] { sections.flatMap(\.clips) }
+
+    /// The rows digits 1-9 paste: always the first nine rows on screen.
+    var quickPickClips: [ClipRecord] { QuickPick.clips(from: visibleClips) }
+
+    func rowNumber(for clip: ClipRecord) -> Int? { QuickPick.rowNumber(for: clip.id, in: visibleClips) }
+
+    /// Key numbers are shown until the user has pasted three times.
+    var showKeyLabels: Bool { pasteCount < 3 }
+
+    var activeLayout: ClipLayout { isExpanded ? expandedLayout : compactLayout }
+
+    /// Injectable clock for section headings.
+    var now: () -> Date = Date.init
 
     var sourceApps: [String] {
         Array(Set(store.clips.map(\.sourceApp))).sorted()
@@ -102,6 +170,8 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     func openCompact() {
         isExpanded = false
         showingSettings = false
+        searchText = ""
+        searchVisible = false
         selectedClipID = visibleClips.first?.id
         panel?.showCompact()
     }
@@ -109,15 +179,50 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     func expand() {
         isExpanded = true
         showingSettings = false
+        searchVisible = true
         selectedClipID = visibleClips.first?.id
         panel?.expand()
+        blurSearchUnlessRequested()
     }
 
     func collapse() {
         isExpanded = false
         showingSettings = false
+        searchVisible = !searchText.isEmpty
         selectedClipID = visibleClips.first?.id
         panel?.collapse()
+        blurSearchUnlessRequested()
+    }
+
+    func toggleExpanded() { isExpanded ? collapse() : expand() }
+
+    func openSettings() {
+        if !isExpanded { expand() }
+        showingSettings = true
+    }
+
+    /// Reveals the search field if needed and moves keyboard focus into it.
+    func focusSearch(seed: String? = nil) {
+        searchVisible = true
+        if let seed { searchText += seed }
+        searchFocusToken += 1
+        panel?.focusSearchField()
+    }
+
+    func blurSearch() {
+        panel?.blurSearch()
+        searchBlurToken += 1
+    }
+
+    /// The expanded panel must open with the list, not the search field, focused.
+    private func blurSearchUnlessRequested() {
+        let token = searchFocusToken
+        for delay in [0.0, 0.08] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, token == self.searchFocusToken else { return }
+                self.panel?.blurSearch()
+            }
+        }
     }
 
     func toggleFavoritesOnly() {
@@ -129,6 +234,13 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
 
     func paste(_ clip: ClipRecord) { use(clip, copyOnly: false) }
     func copyOnly(_ clip: ClipRecord) { use(clip, copyOnly: true) }
+
+    func showStatus(_ text: String, action: StatusAction? = nil) {
+        keepingStatusAction = true
+        statusText = text
+        statusAction = action
+        keepingStatusAction = false
+    }
 
     private func use(_ clip: ClipRecord, copyOnly: Bool) {
         do {
@@ -161,6 +273,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
                 return
             }
             monitor?.ignoreCurrentClipboard()
+            if !copyOnly { recordPaste() }
             if clip.isSensitive { scheduleSensitiveClear(changeCount: board.changeCount) }
             if soundEnabled { NSSound.beep() }
             if copyOnly {
@@ -193,6 +306,11 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         } catch {
             statusText = error.localizedDescription
         }
+    }
+
+    private func recordPaste() {
+        pasteCount += 1
+        UserDefaults.standard.set(pasteCount, forKey: "pasteCount")
     }
 
     private func sendPasteEvent() -> Bool {
@@ -244,14 +362,51 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         delete(clip)
     }
 
+    /// Soft delete: the clip leaves history now but can be restored for `undoWindow` seconds.
     func delete(_ clip: ClipRecord) {
-        do { try store.delete(clip); selectedClipID = visibleClips.first?.id }
-        catch { statusText = error.localizedDescription }
+        do {
+            guard let deleted = try store.softDelete(clip) else { return }
+            pendingDeletions.append(deleted)
+            selectedClipID = visibleClips.first?.id
+            offerUndo()
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.undoWindow) { [weak self] in
+                self?.finalizeDeletion(deleted)
+            }
+        } catch { statusText = error.localizedDescription }
+    }
+
+    var canUndoDelete: Bool { !pendingDeletions.isEmpty }
+
+    func undoDelete() {
+        guard let deleted = pendingDeletions.popLast() else { return }
+        do {
+            if try store.restore(deleted) {
+                selectedClipID = deleted.clip.id
+                statusText = "Clip restored."
+            } else {
+                statusText = "A newer copy of that clip is already in history."
+            }
+        } catch { statusText = error.localizedDescription }
+        if canUndoDelete { offerUndo() }
+    }
+
+    private func offerUndo() {
+        showStatus("Clip deleted.", action: StatusAction(title: "Undo") { [weak self] in self?.undoDelete() })
+    }
+
+    private func finalizeDeletion(_ deleted: HistoryStore.DeletedClip) {
+        guard let index = pendingDeletions.firstIndex(where: { $0.token == deleted.token }) else { return }
+        pendingDeletions.remove(at: index)
+        store.purge(deleted)
+        if pendingDeletions.isEmpty, statusAction != nil { statusText = nil }
     }
 
     func clearHistory() {
         do {
             try store.clearUnfavorited()
+            // Cleared means gone: nothing may be undone afterwards.
+            for deleted in pendingDeletions { store.purge(deleted) }
+            pendingDeletions.removeAll()
             selectedClipID = visibleClips.first?.id
             confirmingClear = false
             statusText = "Recent history cleared. Favorites kept."
@@ -294,6 +449,13 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
 
     func saveSound() {
         UserDefaults.standard.set(soundEnabled, forKey: "soundEnabled")
+    }
+
+    func saveAppearance() {
+        let defaults = UserDefaults.standard
+        defaults.set(theme.rawValue, forKey: "theme")
+        defaults.set(compactLayout.rawValue, forKey: "compactLayout")
+        defaults.set(expandedLayout.rawValue, forKey: "expandedLayout")
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -341,26 +503,150 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func handleKey(_ event: NSEvent) -> Bool {
-        guard panel?.window.isKeyWindow == true, !showingSettings else { return false }
-        switch event.keyCode {
-        case 53: dismiss(); return true // Escape
-        case 125, 126:
-            let clips = visibleClips
-            guard !clips.isEmpty else { return true }
-            let current = clips.firstIndex(where: { $0.id == selectedClipID }) ?? 0
-            let next = event.keyCode == 125 ? min(current + 1, clips.count - 1) : max(current - 1, 0)
-            selectedClipID = clips[next].id
-            return true
-        case 36: // Return
-            if let clip = selectedClip { paste(clip) }
-            return true
-        case 8 where event.modifierFlags.contains(.command): // Command-C
-            if let clip = selectedClip { copyOnly(clip) }
-            return true
-        default: return false
+    private func moveSelection(_ move: SelectionMove) {
+        let clips = visibleClips
+        let current = clips.firstIndex(where: { $0.id == selectedClipID })
+        guard let next = SelectionNavigator.move(move, from: current,
+                                                 sectionSizes: sections.map { $0.clips.count },
+                                                 layout: activeLayout, columns: gridColumns) else { return }
+        selectedClipID = clips[next].id
+    }
+
+    private func pasteRow(_ number: Int, copyOnly: Bool) {
+        let picks = quickPickClips
+        guard number >= 1, number <= picks.count else { return }
+        selectedClipID = picks[number - 1].id
+        if copyOnly { self.copyOnly(picks[number - 1]) } else { paste(picks[number - 1]) }
+    }
+
+    private func handleEscape(searchFocused: Bool) {
+        var state = SearchBarState(text: searchText, isVisible: searchVisible, isFocused: searchFocused)
+        switch state.escape(expanded: isExpanded) {
+        case .dismissPanel: dismiss()
+        case .clearedText: searchText = state.text
+        case .blurredSearch: blurSearch()
+        case .hidSearch: searchVisible = false; blurSearch()
         }
     }
+
+    /// Characters that should reveal and seed the compact search field.
+    private func seedText(for event: NSEvent) -> String? {
+        guard let characters = event.characters, !characters.isEmpty else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(.punctuationCharacters).union(.symbols)
+        guard characters.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              !characters.unicodeScalars.contains(where: { (0xF700...0xF8FF).contains($0.value) }),
+              characters.rangeOfCharacter(from: .decimalDigits) == nil else { return nil }
+        return characters
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard let window = panel?.window, window.isKeyWindow else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        let command = flags.contains(.command)
+        let option = flags.contains(.option)
+        let control = flags.contains(.control)
+        let shift = flags.contains(.shift)
+        let editor = window.firstResponder as? NSText
+        let searchFocused = editor != nil
+        let key = event.charactersIgnoringModifiers ?? ""
+
+        // A held key must not repeat an action (delete, paste, copy, expand). Arrow keys and
+        // typing inside the search field still repeat.
+        if event.isARepeat {
+            switch event.keyCode {
+            case 123, 124, 125, 126: break
+            case 51, 117: if !searchFocused { return true }
+            case 36, 76, 48: return true
+            default:
+                let isDigit = Int(key).map { (1...9).contains($0) } ?? false
+                if isDigit && (command || !searchFocused) { return true }
+                if command && key == "c" { return true }
+            }
+        }
+
+        if showingSettings {
+            guard event.keyCode == 53 else { return false }
+            showingSettings = false
+            return true
+        }
+
+        switch event.keyCode {
+        case 53: // Escape
+            handleEscape(searchFocused: searchFocused)
+            return true
+        case 36, 76: // Return / keypad Enter
+            guard let clip = selectedClip else { return true }
+            if searchFocused { blurSearch() }
+            if option { copyOnly(clip) } else { paste(clip) }
+            return true
+        case 125, 126:
+            moveSelection(event.keyCode == 125 ? .down : .up)
+            return true
+        case 123, 124:
+            guard activeLayout == .grid, !searchFocused, flags.isEmpty else { return false }
+            moveSelection(event.keyCode == 123 ? .left : .right)
+            return true
+        case 48 where flags.isEmpty: // Tab
+            guard !searchFocused else { return false }
+            toggleExpanded()
+            return true
+        case 51, 117: // Delete, forward delete
+            guard !searchFocused, flags.isEmpty || flags == .command, let clip = selectedClip else { return false }
+            requestDelete(clip)
+            return true
+        default: break
+        }
+
+        if command && !option && !control {
+            switch key {
+            case ",":
+                openSettings()
+                return true
+            case "f":
+                focusSearch()
+                return true
+            case "z" where !shift:
+                if let editor, !editor.string.isEmpty { return false }
+                guard canUndoDelete else { return false }
+                undoDelete()
+                return true
+            case "c":
+                if let editor, editor.selectedRange.length > 0 { return false }
+                if let clip = selectedClip { copyOnly(clip) }
+                return true
+            default: break
+            }
+        }
+
+        if let digit = Int(key), (1...9).contains(digit) {
+            if command && !control && !shift {
+                pasteRow(digit, copyOnly: option)
+                return true
+            }
+            if searchFocused || control || shift { return false }
+            pasteRow(digit, copyOnly: option)
+            return true
+        }
+        if key == "0", !searchFocused, flags.isEmpty { return true }
+
+        if searchFocused || command || control || option { return false }
+        if key == "/" {
+            focusSearch()
+            return true
+        }
+        if !isExpanded, let seed = seedText(for: event) {
+            focusSearch(seed: seed)
+            return true
+        }
+        return false
+    }
+}
+
+/// A button shown beside the status banner text.
+struct StatusAction {
+    let title: String
+    let perform: () -> Void
 }
 
 @main

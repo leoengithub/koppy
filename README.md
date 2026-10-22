@@ -4,9 +4,47 @@ Koppy is a local clipboard history app for Apple Silicon Macs running macOS 15.5
 
 ## Open the app
 
-Open `dist/Koppy.app` in Finder. Koppy shows a small panel near the pointer and keeps running after you close that panel. Press **Control–Option–V** to open it again. Click **Expand** to browse all saved clips, search, filter by type or source app, capture a region screenshot, clear recent history, or open Settings. Settings has **Quit Koppy**.
+Open `dist/Koppy.app` in Finder. Koppy shows a small panel near the pointer and keeps running after you close that panel. Press **Control–Option–V** to open it again. Click **Expand** (or press **Tab**) to browse all saved clips, search, filter by type or source app, capture a region screenshot, clear recent history, or open Settings. Settings has **Quit Koppy**.
 
 Click a clip's star to save it as a favorite without pasting. The **Favorites** button in the compact panel shows the six newest favorites; expand the panel to browse all favorites and combine that filter with search, type, and app filters. Koppy keeps up to 50 favorites across restarts and when you clear recent history. The ordinary history limit remains 500 clips. At the favorite limit, remove a star before saving another. Deleting a favorite asks for confirmation.
+
+## Keyboard
+
+The panel is keyboard-first. Digits always match the rows you can see.
+
+| Key | Compact panel | Expanded panel |
+| --- | --- | --- |
+| **1**–**9** | Paste row N | Paste row N (types into search while it is focused) |
+| **Option+1**–**9** | Copy row N without pasting | Same |
+| **Cmd+1**–**9** | Paste row N, even while typing in search | Same |
+| **Return** / **Option+Return** | Paste / copy the selected clip | Same |
+| **↑ ↓** | Move selection | Move selection (grid: ← → move one tile, ↑ ↓ one row) |
+| **/** | Show and focus the search field | Focus the search field |
+| any letter or symbol | Shows the search field, seeded with that character | Nothing until search is focused |
+| **Cmd-F** | Show and focus search | Focus search |
+| **Esc** | Clear search text, then hide the search field, then close | Clear search text, then leave the field, then close |
+| **Tab** | Expand | Collapse (not while typing in search) |
+| **Cmd-,** | Open Settings | Open Settings |
+| **Delete** or **Cmd-Delete** | Delete the selected clip (not while typing in search) | Same |
+| **Cmd-Z** | Undo the last delete | Same |
+| **Cmd-C** | Copy the selected clip without pasting (copies selected text instead while search has a selection) | Same |
+
+The compact panel lists the nine newest clips (or favorites). Key numbers are shown until you have pasted three times; the shortcuts keep working afterwards. Pasting a private clip by number still clears the clipboard after 30 seconds.
+
+Deleting a clip shows an **Undo** button for six seconds; **Cmd-Z** does the same. After that the clip and its saved content are gone.
+
+## Search
+
+Search matches clip text and source app names. Private clips match by source app only. Every word must match. Narrow results with:
+
+- `type:link`, `type:text`, `type:image`, `type:files` (also `links`, `images`, `file`)
+- `app:Safari`, or `app:"Visual Studio Code"` for names with spaces; partial names match
+
+For example `type:link app:Safari docs`. These combine with the Type and App filters in the expanded panel. Unknown keys such as `foo:bar` are searched as plain text.
+
+## Themes and layout
+
+Settings → Appearance sets the theme (System, Frost, Smoke, Linen; System is Frost in light mode and Smoke in dark mode) and the layout, list or grid, for the compact and expanded panels separately. The expanded panel groups clips under Today, Yesterday, Earlier this week, and dated headings. Koppy follows the macOS Reduce transparency and Increase contrast settings.
 
 Selecting a clip copies it and asks macOS to paste into the app you were using. Grant Koppy **Accessibility** access in System Settings → Privacy & Security → Accessibility for automatic paste. If permission or the target app prevents paste, Koppy leaves the item on the clipboard and explains how to paste manually. Use the row context menu or compact panel's **Copy only** action when you do not want automatic paste.
 
@@ -29,6 +67,6 @@ swift run --disable-automatic-resolution KoppyCoreChecks
 ./scripts/build-app.sh
 ```
 
-The checks cover encrypted storage, masked search, reload, deduplication, favorites, retention, clearing, migration of existing history, and refusing a damaged or unsafe history index. The app bundle is written to `dist/Koppy.app`. The icon is included in `Resources/Koppy.icns`; `scripts/create-icon.py` regenerates it if the locally installed Pillow and `iconutil` are available.
+The checks cover encrypted storage, masked search, search syntax, day sections, quick-pick numbering, layered Esc, arrow navigation, delete undo, reload, deduplication, favorites, retention, clearing, migration of existing history, and refusing a damaged or unsafe history index. The app bundle is written to `dist/Koppy.app`. The icon is included in `Resources/Koppy.icns`; `scripts/create-icon.py` regenerates it if the locally installed Pillow and `iconutil` are available.
 
 Swift Package Manager keeps intermediate compiler output in `.build`, which is substantially larger than the final app. Do not delete `.build` while a build is running.
