@@ -29,7 +29,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var compactLayout = ClipLayout(rawValue: UserDefaults.standard.string(forKey: "compactLayout") ?? "") ?? .list
     @Published var expandedLayout = ClipLayout(rawValue: UserDefaults.standard.string(forKey: "expandedLayout") ?? "") ?? .list
     /// 0 = most opaque wash, 1 = most see-through. Ignored under Reduce Transparency.
-    @Published var transparency = UserDefaults.standard.object(forKey: "transparency") as? Double ?? 0.65
+    @Published var transparency = UserDefaults.standard.object(forKey: "transparency") as? Double ?? 0.45
     @Published var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     @Published var increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
 

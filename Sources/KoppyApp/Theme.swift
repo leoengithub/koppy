@@ -46,6 +46,8 @@ struct KoppyStyle: @unchecked Sendable {
     let clipDesign: Font.Design
     let chromeDesign: Font.Design
     let panelRadius: CGFloat
+    /// Window-server blur radius behind the panel.
+    let blurRadius: Int
     let rowRadius: CGFloat
     /// Vertical padding inside a list row; compact uses `compactRowPadding`.
     let rowPadding: CGFloat
@@ -67,7 +69,7 @@ struct KoppyStyle: @unchecked Sendable {
     }
 
     init(theme: KoppyTheme, systemDark: Bool, reduceTransparency: Bool, increaseContrast: Bool,
-         transparency: Double = 0.65) {
+         transparency: Double = 0.45) {
         let resolved = theme.resolved(dark: systemDark)
         self.theme = resolved
         solid = reduceTransparency
@@ -80,7 +82,7 @@ struct KoppyStyle: @unchecked Sendable {
         case .smoke, .system:
             isDark = true
             material = .hudWindow
-            tint = Color(hex: 0x05080B, opacity: Self.tintOpacity(max: 0.96, min: 0.52, transparency: transparency))
+            tint = Color(hex: 0x05080B, opacity: Self.tintOpacity(max: 0.96, min: 0.50, transparency: transparency))
             solidSurface = Color(hex: 0x11161B)
             band = Color.black.opacity(0.22)
             tile = Color.white.opacity(0.07)
@@ -92,12 +94,13 @@ struct KoppyStyle: @unchecked Sendable {
             edge = Color.white.opacity(0.16)
             separator = Color.white.opacity(0.10)
             ink = Color(hex: 0xE8F0EA)
-            quiet = Color(hex: 0xA7BAAE)
+            quiet = Color(hex: 0xB4C6BA)
             accent = Color(hex: 0x6FF0B4)
             onAccent = Color(hex: 0x06251A)
             clipDesign = .monospaced
             chromeDesign = .monospaced
             panelRadius = 12
+            blurRadius = 34
             rowRadius = 4
             rowPadding = 6
             compactRowPadding = 4
@@ -109,7 +112,7 @@ struct KoppyStyle: @unchecked Sendable {
         case .linen:
             isDark = false
             material = .sidebar
-            tint = Color(hex: 0xFFF1E0, opacity: Self.tintOpacity(max: 0.82, min: 0.14, transparency: transparency))
+            tint = Color(hex: 0xFFF1E0, opacity: Self.tintOpacity(max: 0.94, min: 0.26, transparency: transparency))
             solidSurface = Color(hex: 0xFBF1E4)
             band = Color.white.opacity(0.26)
             tile = Color.white.opacity(0.50)
@@ -121,12 +124,13 @@ struct KoppyStyle: @unchecked Sendable {
             edge = Color.white.opacity(0.65)
             separator = Color(hex: 0x33231B, opacity: 0.10)
             ink = Color(hex: 0x33231B)
-            quiet = Color(hex: 0x6B4E3E)
+            quiet = Color(hex: 0x432D20)
             accent = Color(hex: 0xB0431F)
             onAccent = Color.white
             clipDesign = .rounded
             chromeDesign = .rounded
             panelRadius = 22
+            blurRadius = 26
             rowRadius = 14
             rowPadding = 11
             compactRowPadding = 6
@@ -138,7 +142,7 @@ struct KoppyStyle: @unchecked Sendable {
         case .frost:
             isDark = false
             material = .sidebar
-            tint = Color.white.opacity(Self.tintOpacity(max: 0.78, min: 0.12, transparency: transparency))
+            tint = Color.white.opacity(Self.tintOpacity(max: 0.94, min: 0.26, transparency: transparency))
             solidSurface = Color(hex: 0xF4F7FA)
             band = Color.white.opacity(0.22)
             tile = Color.white.opacity(0.45)
@@ -150,12 +154,13 @@ struct KoppyStyle: @unchecked Sendable {
             edge = Color.white.opacity(0.65)
             separator = Color.black.opacity(0.10)
             ink = Color(hex: 0x18222D)
-            quiet = Color(hex: 0x3F4C58)
+            quiet = Color(hex: 0x2B3743)
             accent = Color(hex: 0x2B63C9)
             onAccent = Color.white
             clipDesign = .default
             chromeDesign = .default
             panelRadius = 16
+            blurRadius = 28
             rowRadius = 9
             rowPadding = 8
             compactRowPadding = 5
@@ -196,21 +201,97 @@ extension EnvironmentValues {
     }
 }
 
-/// Live blur of whatever is behind the panel, forced to the theme's appearance so a
-/// Frost panel stays light even when macOS is in dark mode.
+/// Window-server blur with a chosen radius. macOS only offers fixed blur presets through
+/// the public API (`NSVisualEffectView` materials), which are pale and desaturated; the
+/// window server also exposes a radius setting that iTerm2 and Terminal use for their
+/// blurred transparent windows. It is a private symbol, so it is resolved at runtime and
+/// every failure falls back to the public material.
+@MainActor
+enum WindowBlur {
+    private typealias ConnectionFn = @convention(c) () -> Int32
+    private typealias SetRadiusFn = @convention(c) (Int32, Int32, Int32) -> Int32
+
+    private static let functions: (connection: ConnectionFn, setRadius: SetRadiusFn)? = {
+        let handle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let connection = dlsym(handle, "CGSMainConnectionID"),
+              let setRadius = dlsym(handle, "CGSSetWindowBackgroundBlurRadius") else { return nil }
+        return (unsafeBitCast(connection, to: ConnectionFn.self),
+                unsafeBitCast(setRadius, to: SetRadiusFn.self))
+    }()
+
+    /// Sets the blur radius behind `window`; false when unavailable or refused.
+    @discardableResult
+    static func set(radius: Int, on window: NSWindow) -> Bool {
+        guard let functions, window.windowNumber > 0 else { return false }
+        let connection = functions.connection()
+        return functions.setRadius(connection, Int32(window.windowNumber), Int32(radius)) == 0
+    }
+}
+
+/// Background of the panel: a transparent view that asks the window server to blur what is
+/// behind the window, with an `NSVisualEffectView` standing by if that is not possible.
+final class BlurBackdropView: NSView {
+    private let fallback = NSVisualEffectView()
+    private var blurApplied = false
+
+    var radius = 28 { didSet { if radius != oldValue { refresh() } } }
+    var cornerRadius: CGFloat = 16 { didSet { if cornerRadius != oldValue { refresh() } } }
+    var material: NSVisualEffectView.Material = .sidebar { didSet { fallback.material = material } }
+    var appearanceName: NSAppearance.Name = .aqua {
+        didSet { fallback.appearance = NSAppearance(named: appearanceName) }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        fallback.blendingMode = .behindWindow
+        fallback.state = .active
+        fallback.autoresizingMask = [.width, .height]
+        fallback.frame = bounds
+        fallback.isHidden = true
+        addSubview(fallback)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, let window, blurApplied {
+            MainActor.assumeIsolated { WindowBlur.set(radius: 0, on: window) }
+            blurApplied = false
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refresh()
+    }
+
+    private func refresh() {
+        guard let window else { return }
+        blurApplied = MainActor.assumeIsolated { WindowBlur.set(radius: radius, on: window) }
+        fallback.isHidden = blurApplied
+        // Round the window contents so the rectangular blur does not show past the corners.
+        if let layer = window.contentView?.layer {
+            layer.cornerRadius = cornerRadius
+            layer.cornerCurve = .continuous
+            layer.masksToBounds = true
+        }
+        DispatchQueue.main.async { window.invalidateShadow() }
+    }
+}
+
+/// Live blur of whatever is behind the panel.
 struct GlassBackground: NSViewRepresentable {
     let style: KoppyStyle
 
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.blendingMode = .behindWindow
-        view.state = .active
-        return view
-    }
+    func makeNSView(context: Context) -> BlurBackdropView { BlurBackdropView() }
 
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+    func updateNSView(_ view: BlurBackdropView, context: Context) {
+        view.radius = style.blurRadius
+        view.cornerRadius = style.panelRadius
         view.material = style.material
-        view.appearance = NSAppearance(named: style.appearanceName)
+        view.appearanceName = style.appearanceName
     }
 }
 
