@@ -23,6 +23,20 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var sensitiveApps = UserDefaults.standard.string(forKey: "sensitiveApps") ?? ""
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
 
+    @Published var theme = KoppyTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .system
+    @Published var compactLayout = ClipLayout(rawValue: UserDefaults.standard.string(forKey: "compactLayout") ?? "") ?? .list
+    @Published var expandedLayout = ClipLayout(rawValue: UserDefaults.standard.string(forKey: "expandedLayout") ?? "") ?? .list
+    @Published var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    @Published var increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+
+    /// Compact search field is hidden until revealed; the expanded panel always shows it.
+    @Published var searchVisible = false
+    /// Bumped to ask the view to focus the search field.
+    @Published var searchFocusToken = 0
+    /// Number of tile columns in the active grid; set by the view for 2D arrow navigation.
+    @Published var gridColumns = 1
+    @Published private(set) var pasteCount = UserDefaults.standard.integer(forKey: "pasteCount")
+
     @Published var shortcutKeyCode = UInt32(UserDefaults.standard.object(forKey: "shortcutKeyCode") as? Int ?? 9)
     @Published var shortcutControl = UserDefaults.standard.object(forKey: "shortcutControl") as? Bool ?? true
     @Published var shortcutOption = UserDefaults.standard.object(forKey: "shortcutOption") as? Bool ?? true
@@ -33,6 +47,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
     private var monitor: ClipboardMonitor?
     private var hotKey: HotKeyController?
     private var appActivationObserver: NSObjectProtocol?
+    private var accessibilityObserver: NSObjectProtocol?
     private var keyMonitor: Any?
     private var lastExternalApp: NSRunningApplication?
     private var pendingSensitiveClipboardCount: Int?
@@ -50,6 +65,12 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
             guard let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
             DispatchQueue.main.async { self?.lastExternalApp = app }
+        }
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAccessibilityOptions() }
         }
         panel = PanelController(owner: self)
         monitor = ClipboardMonitor(store: store) { [weak self] error in
@@ -70,18 +91,48 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         if let appActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appActivationObserver)
         }
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+        }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
 
-    var visibleClips: [ClipRecord] {
-        if isExpanded {
-            return store.search(searchText,
-                                kind: ClipKind(rawValue: kindFilter),
-                                source: sourceFilter.isEmpty ? nil : sourceFilter,
-                                favoritesOnly: favoritesOnly)
-        }
-        return Array(store.clips.filter { !favoritesOnly || $0.isFavorite }.prefix(6))
+    private func refreshAccessibilityOptions() {
+        reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     }
+
+    static let compactLimit = 6
+
+    /// Clips matching the current search and filters, grouped by day (expanded view).
+    /// In the compact panel everything is one "Recent" section.
+    var sections: [ClipSection] {
+        if isExpanded {
+            let matches = store.search(searchText,
+                                       kind: ClipKind(rawValue: kindFilter),
+                                       source: sourceFilter.isEmpty ? nil : sourceFilter,
+                                       favoritesOnly: favoritesOnly)
+            return ClipSection.group(matches, now: now())
+        }
+        let recent = Array(store.clips.filter { !favoritesOnly || $0.isFavorite }.prefix(Self.compactLimit))
+        return recent.isEmpty ? [] : [ClipSection(id: "recent", title: "Recent", clips: recent)]
+    }
+
+    /// Rows in on-screen order.
+    var visibleClips: [ClipRecord] { sections.flatMap(\.clips) }
+
+    /// The rows digits 1-9 paste: always the first nine rows on screen.
+    var quickPickClips: [ClipRecord] { QuickPick.clips(from: visibleClips) }
+
+    func rowNumber(for clip: ClipRecord) -> Int? { QuickPick.rowNumber(for: clip.id, in: visibleClips) }
+
+    /// Key numbers are shown until the user has pasted three times.
+    var showKeyLabels: Bool { pasteCount < 3 }
+
+    var activeLayout: ClipLayout { isExpanded ? expandedLayout : compactLayout }
+
+    /// Injectable clock for section headings.
+    var now: () -> Date = Date.init
 
     var sourceApps: [String] {
         Array(Set(store.clips.map(\.sourceApp))).sorted()
@@ -161,6 +212,7 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
                 return
             }
             monitor?.ignoreCurrentClipboard()
+            if !copyOnly { recordPaste() }
             if clip.isSensitive { scheduleSensitiveClear(changeCount: board.changeCount) }
             if soundEnabled { NSSound.beep() }
             if copyOnly {
@@ -193,6 +245,11 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
         } catch {
             statusText = error.localizedDescription
         }
+    }
+
+    private func recordPaste() {
+        pasteCount += 1
+        UserDefaults.standard.set(pasteCount, forKey: "pasteCount")
     }
 
     private func sendPasteEvent() -> Bool {
@@ -294,6 +351,13 @@ final class KoppyController: NSObject, NSApplicationDelegate, ObservableObject {
 
     func saveSound() {
         UserDefaults.standard.set(soundEnabled, forKey: "soundEnabled")
+    }
+
+    func saveAppearance() {
+        let defaults = UserDefaults.standard
+        defaults.set(theme.rawValue, forKey: "theme")
+        defaults.set(compactLayout.rawValue, forKey: "compactLayout")
+        defaults.set(expandedLayout.rawValue, forKey: "expandedLayout")
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
